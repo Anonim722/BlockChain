@@ -294,38 +294,68 @@ namespace BlockChain_1
             return _balanceService.HasSufficientBalance(address, amount, Chain, pending);
         }
 
-        //Чи є транзакція з таким Id у ланцюгу
-        public bool ContainsTransaction(string id)
+        //Чи є транзакція з таким Id у будь-якому блоці ланцюга
+        public bool IsAlreadyInChain(string txId)
         {
-            return Chain.Any(block => block.Transactions.Any(t => t.Id == id));
+            return Chain.Any(block => block.Transactions.Any(t => t.Id == txId));
         }
 
+
         //Додати транзакцію в mempool — з перевірками, яких сам mempool зробити не може
-        public (bool isSuccess, string message) AddTransaction(Transaction tx)
+        //Подати транзакцію в mempool
+        public (bool isSuccess, string message) SubmitTransaction(Transaction tx)
         {
             if (tx == null)
             {
                 return (false, "Транзакція відсутня");
             }
 
-            if (ContainsTransaction(tx.Id))
+            //Рівень 1: вже підтверджену транзакцію не приймаємо — перевірка першою
+            if (IsAlreadyInChain(tx.Id))
             {
-                return (false, "Транзакція з таким Id вже є в Blockchain");
+                return _mempool.Reject(tx, "Транзакція з таким Id вже є в Blockchain (повторна відправка)");
             }
+
+            //Перевірка черги: прострочені та підтверджені не повинні "резервувати" баланс
+            CleanupMempool();
 
             if (!tx.IsCoinbase &&
                 !HasSufficientBalance(tx.From, tx.Amount, _mempool.PendingTransactions.ToList()))
             {
-                return (false, $"Недостатньо коштів: баланс {GetBalance(tx.From)}, " +
-                               "частина вже може бути зарезервована в mempool");
+                return _mempool.Reject(tx, $"Недостатньо коштів: баланс {GetBalance(tx.From)}, " +
+                                           "частина вже може бути зарезервована в mempool");
             }
 
             return _mempool.AddTransaction(tx);
         }
 
+        //Перевірка черги: видаляє прострочені та вже підтверджені транзакції
+        public List<(Transaction transaction, string reason)> CleanupMempool()
+        {
+            var removed = _mempool.RemoveExpired();
+            removed.AddRange(_mempool.RemoveConfirmed(IsAlreadyInChain));
+            return removed;
+        }
+
+        //Записи mempool з часом надходження
+        public IReadOnlyList<MempoolEntry> MempoolEntries => _mempool.Entries;
+
+        //Журнал відхилень і видалень
+        public IReadOnlyList<string> MempoolLog => _mempool.Log;
+
+        //Правила mempool (можна змінити для тестів)
+        public TimeSpan MempoolMaxAge
+        {
+            get => _mempool.MaxAge;
+            set => _mempool.MaxAge = value;
+        }
+
+        public int MaxPendingPerWallet => _mempool.MaxPendingPerWallet;
+
         //Замайнити блок з транзакцій mempool
         public async Task<BlockCreationResult> MinePendingAsync(string minerAddress)
         {
+            CleanupMempool();   //не майнимо прострочені та вже підтверджені
             var batch = _mempool.Peek(MaxTransactionsPerBlock);
 
             //Усі перевірки, coinbase і майнінг уже є в AddBlockAsync

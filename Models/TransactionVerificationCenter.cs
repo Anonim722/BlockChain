@@ -29,7 +29,7 @@ namespace BlockChain_1.Service
         //Подати транзакцію: усі перевірки, і тільки коректна йде в mempool
         public VerificationResult Submit(Transaction tx)
         {
-            var (ok, message) = _blockChain.AddTransaction(tx);
+            var (ok, message) = _blockChain.SubmitTransaction(tx);
 
             var result = new VerificationResult
             {

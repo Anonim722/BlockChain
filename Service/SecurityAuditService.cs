@@ -43,7 +43,7 @@ namespace BlockChain_1.Service
             var tx = _transactionService.CreateTransaction(poor, W("Alice").Address, 10);
             int blocksBefore = _chain.Chain.Count;
 
-            var viaMempool = _chain.AddTransaction(tx);
+            var viaMempool = _chain.SubmitTransaction(tx);
             var viaBlock = _chain.AddBlock(new List<Transaction> { tx }, W("Alice").Address);
 
             bool passed = !viaMempool.isSuccess && !viaBlock.Success && _chain.Chain.Count == blocksBefore;
@@ -58,13 +58,13 @@ namespace BlockChain_1.Service
         {
             var carol = W("Carol");
             var balance = _chain.GetBalance(carol.Address);
-            var amount = Math.Floor(balance / 3.5m);          //3 транзакції вміщаються, 4-та — ні
+            var amount = Math.Floor(balance / 2.5m);          //3 транзакції вміщаються, 4-та — ні
 
             int accepted = 0, rejected = 0;
             for (int i = 0; i < 4; i++)
             {
                 var tx = _transactionService.CreateTransaction(carol, W("Bob").Address, amount);
-                if (_chain.AddTransaction(tx).isSuccess) accepted++;
+                if (_chain.SubmitTransaction(tx).isSuccess) accepted++;
                 else rejected++;
             }
 
@@ -88,7 +88,7 @@ namespace BlockChain_1.Service
             var before = _chain.GetBalance(eve.Address);
 
             var fake = new Transaction("Coinbase", eve.Address, 1000) { IsCoinbase = true };
-            var viaMempool = _chain.AddTransaction(fake);
+            var viaMempool = _chain.SubmitTransaction(fake);
             var viaBlock = _chain.AddBlock(new List<Transaction> { fake }, eve.Address);
 
             var after = _chain.GetBalance(eve.Address);
@@ -114,9 +114,9 @@ namespace BlockChain_1.Service
             //Контроль: справжня транзакція Alice має пройти
             var genuine = _transactionService.CreateTransaction(alice, bob.Address, 10);
 
-            var r1 = _chain.AddTransaction(forged1);
-            var r2 = _chain.AddTransaction(forged2);
-            var r3 = _chain.AddTransaction(genuine);
+            var r1 = _chain.SubmitTransaction(forged1);
+            var r2 = _chain.SubmitTransaction(forged2);
+            var r3 = _chain.SubmitTransaction(genuine);
             _chain.ClearMempool();
 
             bool passed = !r1.isSuccess && !r2.isSuccess && r3.isSuccess;
@@ -133,14 +133,14 @@ namespace BlockChain_1.Service
             var alice = W("Alice");
 
             var tx = _transactionService.CreateTransaction(dave, alice.Address, 5);
-            _chain.AddTransaction(tx);
+            _chain.SubmitTransaction(tx);
             var mined = await _chain.MinePendingAsync(alice.Address);
-            bool confirmed = mined.Success && _chain.ContainsTransaction(tx.Id);
+            bool confirmed = mined.Success && _chain.IsAlreadyInChain(tx.Id);
 
             var balance = _chain.GetBalance(dave.Address);   //коштів на повтор вистачає
             int blocksBefore = _chain.Chain.Count;
 
-            var againMempool = _chain.AddTransaction(tx);
+            var againMempool = _chain.SubmitTransaction(tx);
             var againBlock = _chain.AddBlock(new List<Transaction> { tx }, alice.Address);
 
             bool passed = confirmed && balance >= tx.Amount

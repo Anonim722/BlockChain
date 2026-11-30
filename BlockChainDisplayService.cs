@@ -151,6 +151,22 @@ namespace BlockChain_1
                 Console.WriteLine($"  [{(r.Passed ? "PASS" : "FAIL")}] {r.Name}: {r.Details}");
             }
         }
+
+        public void DisplayMempoolEntries(IReadOnlyList<MempoolEntry> entries, int maxPerBlock, TimeSpan maxAge)
+        {
+            Console.WriteLine($"Mempool: {entries.Count} транзакцій (у наступний блок піде до {maxPerBlock}, " +
+                              $"час життя {maxAge.TotalSeconds:F0} с)");
+
+            var now = DateTime.UtcNow;
+            for (int i = 0; i < entries.Count; i++)
+            {
+                var e = entries[i];
+                var left = maxAge - (now - e.AddedAt);
+                var mark = i < maxPerBlock ? "→" : " ";
+                Console.WriteLine($" {mark} {i + 1}. {Cut(e.Transaction.From)} -> {Cut(e.Transaction.To)}: " +
+                                  $"{e.Transaction.Amount}   лишилось {Math.Max(0, left.TotalSeconds):F0} с");
+            }
+        }
     }
 }
 

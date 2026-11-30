@@ -73,7 +73,7 @@ while (true)
 {
     Console.WriteLine();
     Console.WriteLine($"Menu (у mempool: {blockChain.PendingTransactions.Count})");
-    Console.WriteLine("addTr | add | display | validate | history | find | check | tamper | hide | remine | repair | experiment | rejectTest | signTest | clearTr | newWallet | wallets | findWallet | balance | balances | coinbaseTest | mempool | mempoolTest | vcSeed | verify | vcList | vcReport | forgeryTest | reward | halvingTest | merkle | merkleTest | audit | exit");
+    Console.WriteLine("addTr | add | display | validate | history | find | check | tamper | hide | remine | repair | experiment | rejectTest | signTest | clearTr | newWallet | wallets | findWallet | balance | balances | coinbaseTest | mempool | mempoolTest | vcSeed | verify | vcList | vcReport | forgeryTest | reward | halvingTest | merkle | merkleTest | audit | mempoolLog | mempoolRulesTest | exit");
     Console.Write("> ");
     var enter = Console.ReadLine();
 
@@ -404,7 +404,13 @@ while (true)
     }
     else if (enter == "mempool")
     {
-        displayService.DisplayMempool(blockChain.PendingTransactions, blockChain.MaxTransactionsPerBlock);
+        var removed = blockChain.CleanupMempool();
+        foreach (var (tx, reason) in removed)
+        {
+            Console.WriteLine($"🗑 Видалено {tx.Id.Substring(0, 8)}...: {reason}");
+        }
+        displayService.DisplayMempoolEntries(blockChain.MempoolEntries,
+            blockChain.MaxTransactionsPerBlock, blockChain.MempoolMaxAge);
     }
     else if (enter == "mempoolTest")
     {
@@ -412,7 +418,7 @@ while (true)
         foreach (var (from, to, sum) in new[] { ("Alice", "Bob", 1m), ("Bob", "Charlie", 2m),
              ("Charlie", "Dave", 3m), ("Dave", "Eve", 4m), ("Eve", "Alice", 5m) })
         {
-            var (ok, msg) = blockChain.AddTransaction(Tx(from, to, sum));
+            var (ok, msg) = blockChain.SubmitTransaction(Tx(from, to, sum));
             Console.WriteLine($"{from} -> {to}: {sum}  {(ok ? "✔" : "✘")} {msg}");
         }
         displayService.DisplayMempool(blockChain.PendingTransactions, blockChain.MaxTransactionsPerBlock);
@@ -425,12 +431,12 @@ while (true)
         var bob = GetWallet("Bob");
         var half = Math.Floor(blockChain.GetBalance(bob.Address) / 2) + 1;   //трохи більше половини
         Console.WriteLine($"\nБаланс Bob: {blockChain.GetBalance(bob.Address)}, два перекази по {half}:");
-        Console.WriteLine(blockChain.AddTransaction(Tx("Bob", "Eve", half)).message);
-        Console.WriteLine(blockChain.AddTransaction(Tx("Bob", "Dave", half)).message);
+        Console.WriteLine(blockChain.SubmitTransaction(Tx("Bob", "Eve", half)).message);
+        Console.WriteLine(blockChain.SubmitTransaction(Tx("Bob", "Dave", half)).message);
 
         //3. Повторне додавання вже замайненої транзакції
         var mined = blockChain.Chain.SelectMany(b => b.Transactions).First(t => !t.IsCoinbase);
-        Console.WriteLine($"\nПовтор замайненої: {blockChain.AddTransaction(mined).message}");
+        Console.WriteLine($"\nПовтор замайненої: {blockChain.SubmitTransaction(mined).message}");
     }
     else if (enter == "vcSeed")
     {
@@ -472,7 +478,7 @@ while (true)
 
         //Чи не потрапила жодна підробка в mempool або Blockchain
         var leaked = fakes.Count(f =>
-            blockChain.ContainsTransaction(f.Item2.Id) ||
+            blockChain.IsAlreadyInChain(f.Item2.Id) ||
             blockChain.PendingTransactions.Any(p => p.Id == f.Item2.Id));
         Console.WriteLine(leaked == 0
             ? "\n✔ Жодна некоректна транзакція не потрапила в mempool чи Blockchain"
@@ -637,6 +643,73 @@ while (true)
         Console.WriteLine("Запуск аудиту безпеки на тестовому ланцюгу...");
         var auditResults = await new SecurityAuditService().RunAsync();
         displayService.PrintSecurityAudit(auditResults);
+    }
+    else if (enter == "mempoolLog")
+    {
+        if (blockChain.MempoolLog.Count == 0)
+        {
+            Console.WriteLine("Журнал порожній.");
+        }
+        foreach (var line in blockChain.MempoolLog)
+        {
+            Console.WriteLine(line);
+        }
+    }
+    else if (enter == "mempoolRulesTest")
+    {
+        //Окремий ланцюг; час життя 3 с замість 2 хв, щоб не чекати
+        var test = new BlockChain(2, autoAdjust: false);
+        test.MempoolMaxAge = TimeSpan.FromSeconds(3);
+        var alice = GetWallet("Alice");
+        var dave = GetWallet("Dave");
+        await test.AddBlockAsync(new List<Transaction>(), alice.Address);   //стартові кошти
+        await test.AddBlockAsync(new List<Transaction>(), dave.Address);
+
+        void Show(string label, (bool isSuccess, string message) r) =>
+            Console.WriteLine($"{label,-38} {(r.isSuccess ? "✔" : "✘")} {r.message}");
+
+        //1. Повторна відправка підтвердженої транзакції
+        Console.WriteLine("--- 1. Повтор підтвердженої ---");
+        var daveTx = Tx("Dave", "Alice", 5);
+        Show("Dave -> Alice 5", test.SubmitTransaction(daveTx));
+        await test.MinePendingAsync(alice.Address);
+        Show("Та сама транзакція ще раз", test.SubmitTransaction(daveTx));
+
+        //2. Ліміт 3 вихідні на гаманець
+        Console.WriteLine("\n--- 2. Ліміт вихідних ---");
+        for (int i = 1; i <= 4; i++)
+        {
+            Show($"Alice -> Bob {i}", test.SubmitTransaction(Tx("Alice", "Bob", i)));
+        }
+
+        //3. Прострочення
+        Console.WriteLine($"\n--- 3. Чекаємо {test.MempoolMaxAge.TotalSeconds + 1} с ---");
+        await Task.Delay(test.MempoolMaxAge + TimeSpan.FromSeconds(1));
+        foreach (var (tx, reason) in test.CleanupMempool())
+        {
+            Console.WriteLine($"🗑 {tx.Amount} монет: {reason}");
+        }
+        Console.WriteLine($"У mempool лишилось: {test.MempoolEntries.Count}");
+
+        //4. Після прострочення ліміт звільнився
+        Console.WriteLine("\n--- 4. Ліміт звільнився ---");
+        Show("Alice -> Bob 7", test.SubmitTransaction(Tx("Alice", "Bob", 7)));
+
+        //5. Транзакція потрапила в блок в обхід черги — черга її прибирає
+        Console.WriteLine("\n--- 5. Підтверджена в обхід черги ---");
+        var bypass = Tx("Dave", "Bob", 2);
+        test.SubmitTransaction(bypass);
+        test.AddBlock(new List<Transaction> { bypass }, dave.Address);
+        foreach (var (tx, reason) in test.CleanupMempool())
+        {
+            Console.WriteLine($"🗑 {tx.Amount} монет: {reason}");
+        }
+
+        Console.WriteLine("\n--- Журнал ---");
+        foreach (var line in test.MempoolLog)
+        {
+            Console.WriteLine(line);
+        }
     }
     else
     {
