@@ -167,6 +167,50 @@ namespace BlockChain_1
                                   $"{e.Transaction.Amount}   лишилось {Math.Max(0, left.TotalSeconds):F0} с");
             }
         }
+
+        public void PrintMerkleProof(MerkleProof proof)
+        {
+            Console.WriteLine($"Доказ для транзакції {proof.TransactionId}");
+            Console.WriteLine($"Блок #{proof.BlockIndex}, транзакцій у блоці: {proof.TotalTransactions}");
+            Console.WriteLine($"Merkle Root: {proof.MerkleRoot}");
+            for (int i = 0; i < proof.Steps.Count; i++)
+            {
+                var step = proof.Steps[i];
+                var side = step.Position == SiblingPosition.Left ? "зліва " : "справа";
+                Console.WriteLine($"  {i + 1}. сусід {side}: {step.Hash.Substring(0, 16)}...");
+            }
+            Console.WriteLine($"Потрібно {proof.Steps.Count} хеш(ів) замість {proof.TotalTransactions - 1} інших транзакцій");
+        }
+
+        public void PrintIntegrityCheck((bool isValid, string storedRoot, string currentRoot) r)
+        {
+            Console.WriteLine($"Збережений MerkleRoot: {r.storedRoot}");
+            Console.WriteLine($"Поточний MerkleRoot:   {r.currentRoot}");
+            Console.WriteLine(r.isValid ? "Результат: ✔ Valid — транзакції не змінювались"
+                                        : "Результат: ✘ Invalid — транзакції всередині блоку змінено");
+        }
+
+        public void PrintCorruptedTransactions((List<CorruptedTransaction> corrupted, bool referenceTrusted) r)
+        {
+            if (!r.referenceTrusted)
+            {
+                Console.WriteLine("⚠ Еталонні хеші не відповідають MerkleRoot — сам еталон пошкоджено");
+            }
+
+            if (r.corrupted.Count == 0)
+            {
+                Console.WriteLine("✔ Усі транзакції цілі");
+                return;
+            }
+
+            Console.WriteLine($"✘ Знайдено пошкоджених транзакцій: {r.corrupted.Count}");
+            foreach (var c in r.corrupted)
+            {
+                Console.WriteLine($"  Позиція {c.Position}, Id {c.TransactionId}");
+                Console.WriteLine($"     початковий Hash: {c.OriginalHash}");
+                Console.WriteLine($"     поточний Hash:   {c.CurrentHash}");
+            }
+        }
     }
 }
 

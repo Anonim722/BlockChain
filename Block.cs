@@ -26,6 +26,9 @@ namespace BlockChain_1
         //Корінь Меркла — один хеш, що "підсумовує" всі транзакції блоку
         public string MerkleRoot { get; set; } = string.Empty;
 
+        //Еталонні хеші транзакцій, збережені під час створення блоку (для пошуку змінених)
+        public List<string> ReferenceTransactionHashes { get; set; } = new List<string>();
+
         //Число, яке підбирається для знаходження хешу (Proof of Work)
         public int Nonce { get; set; }
 

@@ -27,20 +27,30 @@ namespace BlockChain_1
             }
         }
 
-        //Усі рівні дерева Меркла: [0] — хеші транзакцій (листя), останній — корінь
-        public List<List<string>> GetMerkleLevels(List<Transaction> transactions)
+        //Хеш листа — однієї транзакції
+        public string ComputeLeafHash(Transaction tx)
+        {
+            return ComputeHash(tx.ToRawString());
+        }
+
+        //Хеш пари вузлів (порядок важливий: Hash(A+B) != Hash(B+A))
+        public string CombineHashes(string left, string right)
+        {
+            return ComputeHash(left + right);
+        }
+
+        //Рівні дерева з готових хешів листя: [0] — листя, останній — корінь
+        public List<List<string>> GetMerkleLevelsFromHashes(List<string> leafHashes)
         {
             var levels = new List<List<string>>();
-            if (transactions == null || transactions.Count == 0)
+            if (leafHashes == null || leafHashes.Count == 0)
             {
                 return levels;
             }
 
-            //Листя: хеш кожної транзакції
-            var hashes = transactions.Select(t => ComputeHash(t.ToRawString())).ToList();
+            var hashes = new List<string>(leafHashes);
             levels.Add(hashes);
 
-            //Піднімаємось угору, поки не залишиться один хеш
             while (hashes.Count > 1)
             {
                 var newHashes = new List<string>();
@@ -48,12 +58,11 @@ namespace BlockChain_1
                 {
                     if (i + 1 < hashes.Count)
                     {
-                        //Об'єднуємо два хеші та обчислюємо новий хеш
-                        newHashes.Add(ComputeHash(hashes[i] + hashes[i + 1]));
+                        newHashes.Add(CombineHashes(hashes[i], hashes[i + 1]));
                     }
                     else
                     {
-                        //Якщо кількість хешів непарна — останній переносимо без змін
+                        //Непарний — переносимо без змін
                         newHashes.Add(hashes[i]);
                     }
                 }
@@ -64,11 +73,45 @@ namespace BlockChain_1
             return levels;
         }
 
-        //Корінь Меркла (порожній рядок, якщо транзакцій немає)
+        //Рівні дерева з транзакцій
+        public List<List<string>> GetMerkleLevels(List<Transaction> transactions)
+        {
+            var leafHashes = transactions?.Select(ComputeLeafHash).ToList() ?? new List<string>();
+            return GetMerkleLevelsFromHashes(leafHashes);
+        }
+
+        //Корінь з готових хешів листя
+        public string ComputeMerkleRootFromHashes(List<string> leafHashes)
+        {
+            var levels = GetMerkleLevelsFromHashes(leafHashes);
+            return levels.Count == 0 ? string.Empty : levels[levels.Count - 1][0];
+        }
+
+        //Корінь з транзакцій
         public string ComputeMerkleRoot(List<Transaction> transactions)
         {
-            var levels = GetMerkleLevels(transactions);
-            return levels.Count == 0 ? string.Empty : levels[levels.Count - 1][0];
+            var leafHashes = transactions?.Select(ComputeLeafHash).ToList() ?? new List<string>();
+            return ComputeMerkleRootFromHashes(leafHashes);
+        }
+
+        //Перевірка доказу: дані транзакції + сусідні хеші + корінь. Інші транзакції НЕ потрібні.
+        public bool VerifyMerkleProof(Transaction tx, MerkleProof proof, string merkleRoot)
+        {
+            if (tx == null || proof == null || string.IsNullOrEmpty(merkleRoot))
+            {
+                return false;
+            }
+
+            var current = ComputeLeafHash(tx);
+
+            foreach (var step in proof.Steps)
+            {
+                current = step.Position == SiblingPosition.Left
+                    ? CombineHashes(step.Hash, current)
+                    : CombineHashes(current, step.Hash);
+            }
+
+            return current == merkleRoot;
         }
     }
 }

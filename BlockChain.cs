@@ -230,6 +230,8 @@ namespace BlockChain_1
             //Нагорода майнеру — завжди перша транзакція блоку
             var coinbase = Transaction.CreateCoinbaseTransaction(minerAddress, GetCurrentReward());
             transactionCopy.Insert(0, coinbase);
+            //Хеші листя рахуємо один раз: з них і корінь, і еталонний список
+            var leafHashes = transactionCopy.Select(_hashingService.ComputeLeafHash).ToList();
 
             var lastBlock = Chain[Chain.Count - 1];
             return new Block
@@ -237,7 +239,8 @@ namespace BlockChain_1
                 Index = lastBlock.Index + 1,
                 TimeStamp = DateTime.UtcNow,
                 Transactions = transactionCopy,
-                MerkleRoot = _hashingService.ComputeMerkleRoot(transactionCopy),
+                MerkleRoot = _hashingService.ComputeMerkleRootFromHashes(leafHashes),
+                ReferenceTransactionHashes = leafHashes,
                 PreviousHash = lastBlock.Hash,
                 DifficultyAtMining = Difficulty
             };
@@ -445,6 +448,37 @@ namespace BlockChain_1
             return new BlockValidationResult(); //пошкоджень немає
         }
 
+        //Рівень 2: порівнює поточні хеші транзакцій з еталонними
+        public (List<CorruptedTransaction> corrupted, bool referenceTrusted) FindCorruptedTransactions(Block block)
+        {
+            var reference = block.ReferenceTransactionHashes;
+
+            //Сам еталон має давати MerkleRoot із заголовка — інакше йому не можна довіряти
+            bool referenceTrusted = _hashingService.ComputeMerkleRootFromHashes(reference) == block.MerkleRoot;
+
+            var corrupted = new List<CorruptedTransaction>();
+            int count = Math.Max(reference.Count, block.Transactions.Count);
+
+            for (int i = 0; i < count; i++)
+            {
+                string? original = i < reference.Count ? reference[i] : null;
+                var tx = i < block.Transactions.Count ? block.Transactions[i] : null;
+                string? current = tx != null ? _hashingService.ComputeLeafHash(tx) : null;
+
+                if (original != current)
+                {
+                    corrupted.Add(new CorruptedTransaction
+                    {
+                        TransactionId = tx?.Id ?? "—",
+                        Position = i,
+                        OriginalHash = original ?? "— (транзакції не було)",
+                        CurrentHash = current ?? "— (транзакцію видалено)"
+                    });
+                }
+            }
+
+            return (corrupted, referenceTrusted);
+        }
 
         //Перемайнює блок startIndex і всі наступні, відновлюючи PreviousHash
         public RepairResult RepairChain(int startIndex)
@@ -468,6 +502,8 @@ namespace BlockChain_1
 
                 //Транзакції могли змінитися — перераховуємо корінь перед майнінгом
                 block.MerkleRoot = _hashingService.ComputeMerkleRoot(block.Transactions);
+
+                block.ReferenceTransactionHashes = block.Transactions.Select(_hashingService.ComputeLeafHash).ToList();
                 //Майнимо з ПОЧАТКОВОЮ складністю цього блоку
                 _miningService.MineBlockParallel(block, block.DifficultyAtMining, Environment.ProcessorCount);
 
@@ -510,6 +546,59 @@ namespace BlockChain_1
                 Difficulty = Math.Max(1, Difficulty - 1);
                 Console.WriteLine($"Difficulty decreased to {Difficulty}");
             }
+        }
+
+        //Формує доказ включення транзакції (null — якщо її немає в жодному блоці)
+        public MerkleProof? GetMerkleProof(string transactionId)
+        {
+            foreach (var block in Chain)
+            {
+                int index = block.Transactions.FindIndex(t => t.Id == transactionId);
+                if (index < 0)
+                {
+                    continue;
+                }
+
+                var levels = _hashingService.GetMerkleLevels(block.Transactions);
+                var proof = new MerkleProof
+                {
+                    TransactionId = transactionId,
+                    BlockIndex = block.Index,
+                    MerkleRoot = block.MerkleRoot,
+                    TotalTransactions = block.Transactions.Count
+                };
+
+                //Від листя до рівня під коренем
+                for (int level = 0; level < levels.Count - 1; level++)
+                {
+                    var hashes = levels[level];
+                    bool isRightNode = index % 2 == 1;
+                    int siblingIndex = isRightNode ? index - 1 : index + 1;
+
+                    if (siblingIndex < hashes.Count)
+                    {
+                        proof.Steps.Add(new MerkleProofStep
+                        {
+                            Hash = hashes[siblingIndex],
+                            Position = isRightNode ? SiblingPosition.Left : SiblingPosition.Right
+                        });
+                    }
+                    //інакше вузол без пари переноситься вгору без змін — кроку немає
+
+                    index /= 2;   //позиція батьківського вузла
+                }
+
+                return proof;
+            }
+
+            return null;
+        }
+
+        //Рівень 1: чи змінювалися транзакції блоку після його створення
+        public (bool isValid, string storedRoot, string currentRoot) CheckMerkleIntegrity(Block block)
+        {
+            var current = _hashingService.ComputeMerkleRoot(block.Transactions);
+            return (current == block.MerkleRoot, block.MerkleRoot, current);
         }
     }
 }

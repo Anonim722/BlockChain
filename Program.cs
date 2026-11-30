@@ -73,7 +73,7 @@ while (true)
 {
     Console.WriteLine();
     Console.WriteLine($"Menu (у mempool: {blockChain.PendingTransactions.Count})");
-    Console.WriteLine("addTr | add | display | validate | history | find | check | tamper | hide | remine | repair | experiment | rejectTest | signTest | clearTr | newWallet | wallets | findWallet | balance | balances | coinbaseTest | mempool | mempoolTest | vcSeed | verify | vcList | vcReport | forgeryTest | reward | halvingTest | merkle | merkleTest | audit | mempoolLog | mempoolRulesTest | exit");
+    Console.WriteLine("addTr | add | display | validate | history | find | check | tamper | hide | remine | repair | experiment | rejectTest | signTest | clearTr | newWallet | wallets | findWallet | balance | balances | coinbaseTest | mempool | mempoolTest | vcSeed | verify | vcList | vcReport | forgeryTest | reward | halvingTest | merkle | merkleTest | audit | mempoolLog | mempoolRulesTest | proof | proofTest | integrity | integrityTest | exit");
     Console.Write("> ");
     var enter = Console.ReadLine();
 
@@ -711,6 +711,84 @@ while (true)
             Console.WriteLine(line);
         }
     }
+    else if (enter == "proof")
+    {
+        //Завдання 2: доказ для будь-якої транзакції за Id
+        Console.Write("Id транзакції: ");
+        var id = (Console.ReadLine() ?? "").Trim();
+        var proof = blockChain.GetMerkleProof(id);
+        if (proof == null)
+        {
+            Console.WriteLine("Транзакцію не знайдено в жодному блоці (можливо, вона ще в mempool).");
+            continue;
+        }
+        displayService.PrintMerkleProof(proof);
+        var tx = blockChain.Chain[proof.BlockIndex].Transactions.First(t => t.Id == id);
+        Console.WriteLine($"Перевірка: {(hashingService.VerifyMerkleProof(tx, proof, proof.MerkleRoot) ? "✔ транзакція є в блоці" : "✘ доказ не збігається")}");
+    }
+    else if (enter == "proofTest")
+    {
+        //Завдання 2: справжня проходить, змінена — ні
+        var block = blockChain.Chain.Last(b => b.Transactions.Count >= 3);
+        var original = block.Transactions[2];
+        var proof = blockChain.GetMerkleProof(original.Id)!;
+        var originalRoot = proof.MerkleRoot;
+        displayService.PrintMerkleProof(proof);
+
+        var genuine = CloneTransaction(original);
+        Console.WriteLine($"\n1. Справжня транзакція ({genuine.Amount}): " +
+            (hashingService.VerifyMerkleProof(genuine, proof, originalRoot) ? "✔ проходить" : "✘ не проходить"));
+
+        var forged = CloneTransaction(original);
+        forged.Amount = original.Amount * 100;
+        Console.WriteLine($"2. Змінена після створення блоку ({forged.Amount}): " +
+            (hashingService.VerifyMerkleProof(forged, proof, originalRoot) ? "✔ проходить" : "✘ не проходить"));
+    }
+    else if (enter == "integrity")
+    {
+        //Завдання 3: перевірка будь-якого блоку основного ланцюга
+        var block = AskBlock(blockChain);
+        if (block == null) continue;
+        displayService.PrintIntegrityCheck(blockChain.CheckMerkleIntegrity(block));
+        displayService.PrintCorruptedTransactions(blockChain.FindCorruptedTransactions(block));
+    }
+    else if (enter == "integrityTest")
+    {
+        //Завдання 3: блок з 8 транзакцій на окремому ланцюгу
+        var test = new BlockChain(2, autoAdjust: false);
+        foreach (var name in new[] { "Alice", "Bob", "Charlie" })
+        {
+            await test.AddBlockAsync(new List<Transaction>(), GetWallet(name).Address);   //стартові кошти
+        }
+
+        //7 переказів + coinbase = 8 транзакцій у блоці
+        var created = await test.AddBlockAsync(new List<Transaction>
+    {
+        Tx("Alice", "Bob", 5), Tx("Bob", "Charlie", 4), Tx("Charlie", "Dave", 3), Tx("Alice", "Eve", 2),
+        Tx("Bob", "Dave", 1), Tx("Charlie", "Alice", 6), Tx("Alice", "Charlie", 7)
+    }, GetWallet("Dave").Address);
+
+        var block = created.Block!;
+        var originalRoot = block.MerkleRoot;   //зберігаємо початковий MerkleRoot
+        Console.WriteLine($"\nБлок #{block.Index}: {block.Transactions.Count} транзакцій, MerkleRoot {originalRoot.Substring(0, 16)}...");
+
+        Console.WriteLine("\n=== 0. Без змін ===");
+        displayService.PrintIntegrityCheck(test.CheckMerkleIntegrity(block));
+        displayService.PrintCorruptedTransactions(test.FindCorruptedTransactions(block));
+
+        Console.WriteLine("\n=== 1. Змінили Amount однієї транзакції (позиція 3) ===");
+        block.Transactions[3].Amount *= 10;
+        displayService.PrintIntegrityCheck(test.CheckMerkleIntegrity(block));
+        displayService.PrintCorruptedTransactions(test.FindCorruptedTransactions(block));
+
+        Console.WriteLine("\n=== 2. Змінили ще дві (позиції 5 і 6) ===");
+        block.Transactions[5].Amount += 100;
+        block.Transactions[6].Amount = 0.01m;
+        displayService.PrintIntegrityCheck(test.CheckMerkleIntegrity(block));
+        displayService.PrintCorruptedTransactions(test.FindCorruptedTransactions(block));
+
+        Console.WriteLine($"\nПочатковий MerkleRoot досі збережений: {originalRoot == block.MerkleRoot}");
+    }
     else
     {
         Console.WriteLine("Unknown command. Please try again.");
@@ -733,4 +811,17 @@ static Block? AskBlock(BlockChain chain)
         Console.WriteLine($"Блок #{index} не знайдено.");
     }
     return block;
+}
+
+//Копія транзакції з тими самими Id, часом і підписом (для демонстрації підробки)
+static Transaction CloneTransaction(Transaction original)
+{
+    return new Transaction(original.From, original.To, original.Amount)
+    {
+        Id = original.Id,
+        TimeStamp = original.TimeStamp,
+        SenderPublicKey = original.SenderPublicKey,
+        Signature = original.Signature,
+        IsCoinbase = original.IsCoinbase
+    };
 }
