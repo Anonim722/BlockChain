@@ -45,10 +45,14 @@ if (p2pMode)
     p2p = new P2pService(blockChain, port);
     _ = p2p.ListenAsync();   //слухаємо у фоні, меню працює паралельно
 
+    Console.Write("IP іншого вузла (Enter — 127.0.0.1): ");
+    var otherIp = (Console.ReadLine() ?? "").Trim();
+    if (otherIp == "") otherIp = "127.0.0.1";
+
     Console.Write("Порт іншого вузла (Enter — пропустити): ");
     if (int.TryParse(Console.ReadLine(), out var otherPort))
     {
-        p2p.AddPeer("127.0.0.1", otherPort);
+        p2p.AddPeer(otherIp, otherPort);
     }
 }
 
@@ -92,7 +96,7 @@ while (true)
 {
     Console.WriteLine();
     Console.WriteLine($"Menu (у mempool: {blockChain.PendingTransactions.Count})");
-    Console.WriteLine("addTr | add | display | validate | history | find | check | tamper | hide | remine | repair | experiment | rejectTest | signTest | clearTr | newWallet | wallets | findWallet | balance | balances | coinbaseTest | mempool | mempoolTest | vcSeed | verify | vcList | vcReport | forgeryTest | reward | halvingTest | merkle | merkleTest | audit | mempoolLog | mempoolRulesTest | proof | proofTest | integrity | integrityTest | fullCheck | fullCheckTest | peers | addPeer | sendFake | exit");
+    Console.WriteLine("addTr | add | display | validate | history | find | check | tamper | hide | remine | repair | experiment | rejectTest | signTest | clearTr | newWallet | wallets | findWallet | balance | balances | coinbaseTest | mempool | mempoolTest | vcSeed | verify | vcList | vcReport | forgeryTest | reward | halvingTest | merkle | merkleTest | audit | mempoolLog | mempoolRulesTest | proof | proofTest | integrity | integrityTest | fullCheck | fullCheckTest | peers | addPeer | sendFake | sendTo | balanceOf | myIp | rebroadcast | rebroadcastFrom | sync | offline | online | exit");
     Console.Write("> ");
     var enter = Console.ReadLine();
 
@@ -885,10 +889,13 @@ while (true)
     else if (enter == "addPeer")
     {
         if (p2p == null) { Console.WriteLine("Програма запущена не в P2P-режимі."); continue; }
+        Console.Write("IP піра (Enter — 127.0.0.1): ");
+        var peerIp = (Console.ReadLine() ?? "").Trim();
+        if (peerIp == "") peerIp = "127.0.0.1";
         Console.Write("Порт піра: ");
         if (int.TryParse(Console.ReadLine(), out var newPeerPort))
         {
-            p2p.AddPeer("127.0.0.1", newPeerPort);
+            p2p.AddPeer(peerIp, newPeerPort);
         }
     }
     else if (enter == "sendFake")
@@ -909,6 +916,100 @@ while (true)
         new MiningService(hashingService).MineBlock(fake, fake.DifficultyAtMining);
         Console.WriteLine("Розсилаємо підроблений блок (у свій ланцюг НЕ додаємо)...");
         await p2p.BroadcastBlock(fake);
+    }
+    else if (enter == "sendTo")
+    {
+        //Рівень 2: переказ на будь-яку адресу, зокрема на гаманець іншої ноди
+        Console.Write("Від (ім'я свого гаманця): ");
+        var fromWallet = walletManager.FindByName(Console.ReadLine() ?? "");
+        if (fromWallet == null)
+        {
+            Console.WriteLine("Гаманець не знайдено.");
+            continue;
+        }
+
+        Console.Write("Адреса отримувача (40 символів): ");
+        var toAddress = (Console.ReadLine() ?? "").Trim().ToLower();
+        if (!WalletService.IsValidAddress(toAddress))
+        {
+            Console.WriteLine("✘ Неправильна адреса: потрібно рівно 40 символів 0-9, a-f.");
+            continue;
+        }
+
+        var localOwner = walletManager.GetAll().FirstOrDefault(w => w.Address == toAddress);
+        Console.WriteLine(localOwner != null
+            ? $"Отримувач — локальний гаманець {localOwner.Name}"
+            : "Отримувач — гаманець іншої ноди (на цьому вузлі невідомий)");
+
+        Console.Write("Сума: ");
+        if (!decimal.TryParse(Console.ReadLine(), out var sendAmount))
+        {
+            Console.WriteLine("Сума має бути числом.");
+            continue;
+        }
+
+        try
+        {
+            var tx = transactionService.CreateTransaction(fromWallet, toAddress, sendAmount);
+            displayService.PrintVerificationResult(center.Submit(tx));
+            Console.WriteLine("Транзакція в mempool. Тепер 'add', щоб замайнити блок і розіслати його мережі.");
+        }
+        catch (ArgumentException ex)
+        {
+            Console.WriteLine($"Помилка: {ex.Message}");
+        }
+    }
+    else if (enter == "balanceOf")
+    {
+        //Баланс будь-якої адреси за ланцюгом цього вузла
+        Console.Write("Адреса: ");
+        var addr = (Console.ReadLine() ?? "").Trim().ToLower();
+        Console.WriteLine($"Баланс {addr}: {blockChain.GetBalance(addr)}");
+    }
+    else if (enter == "myIp")
+    {
+        //IP цього комп'ютера в локальній мережі — щоб повідомити іншій ноді
+        var ips = System.Net.Dns.GetHostAddresses(System.Net.Dns.GetHostName())
+            .Where(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork);
+        foreach (var ip in ips)
+        {
+            Console.WriteLine(ip);
+        }
+    }
+    else if (enter == "rebroadcast")
+    {
+        if (p2p == null) { Console.WriteLine("Програма запущена не в P2P-режимі."); continue; }
+        Console.Write("Індекс блоку: ");
+        if (int.TryParse(Console.ReadLine(), out var rbIndex))
+        {
+            await p2p.BroadcastBlockByIndex(rbIndex);
+        }
+    }
+    else if (enter == "rebroadcastFrom")
+    {
+        if (p2p == null) { Console.WriteLine("Програма запущена не в P2P-режимі."); continue; }
+        Console.Write("Починаючи з індексу: ");
+        if (int.TryParse(Console.ReadLine(), out var fromIdx))
+        {
+            await p2p.RebroadcastFrom(fromIdx);
+        }
+    }
+    else if (enter == "sync")
+    {
+        if (p2p == null) { Console.WriteLine("Програма запущена не в P2P-режимі."); continue; }
+        await p2p.RequestMissingBlocks();
+    }
+    else if (enter == "offline")
+    {
+        if (p2p == null) { Console.WriteLine("Програма запущена не в P2P-режимі."); continue; }
+        p2p.IsOnline = false;
+        Console.WriteLine("Вузол ОФЛАЙН: не приймає і не надсилає блоки (ланцюг і гаманці зберігаються).");
+    }
+    else if (enter == "online")
+    {
+        if (p2p == null) { Console.WriteLine("Програма запущена не в P2P-режимі."); continue; }
+        p2p.IsOnline = true;
+        Console.WriteLine($"Вузол ОНЛАЙН. Останній блок: #{blockChain.Chain[blockChain.Chain.Count - 1].Index}");
     }
     else
     {

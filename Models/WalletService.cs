@@ -43,5 +43,11 @@ namespace BlockChain_1.Service
         {
             return VerifySignature(wallet.PublicKey, data, signature);
         }
+
+        //Адреса = 40 hex-символів (перші 20 байт SHA-256 від публічного ключа)
+        public static bool IsValidAddress(string address)
+        {
+            return address.Length == 40 && address.All(Uri.IsHexDigit);
+        }
     }
 }
