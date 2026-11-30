@@ -75,6 +75,32 @@ namespace BlockChain_1.Service
             return RemoveEntries(confirmed, _ => "Вже підтверджена в Blockchain");
         }
 
+        //Повторна перевірка всієї черги (наприклад, після заміни ланцюга).
+        //check(транзакція, уже залишені) повертає null — залишити, або причину видалення
+        public List<(Transaction transaction, string reason)> Revalidate(
+            Func<Transaction, List<Transaction>, string?> check)
+        {
+            var removed = RemoveExpired();
+            var kept = new List<Transaction>();
+            var reasons = new Dictionary<MempoolEntry, string>();
+
+            foreach (var entry in _pending)   //по черзі: раніша транзакція має пріоритет
+            {
+                var reason = check(entry.Transaction, kept);
+                if (reason == null)
+                {
+                    kept.Add(entry.Transaction);
+                }
+                else
+                {
+                    reasons[entry] = reason;
+                }
+            }
+
+            removed.AddRange(RemoveEntries(reasons.Keys.ToList(), e => reasons[e]));
+            return removed;
+        }
+
         //Перші maxCount транзакцій для наступного блоку (без видалення)
         public List<Transaction> Peek(int maxCount)
         {

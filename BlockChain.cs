@@ -579,6 +579,73 @@ namespace BlockChain_1
             }
         }
 
+        //Правило найдовшого ланцюга: замінити свій ланцюг на довший валідний від іншого вузла
+        public (bool replaced, string message, List<(Transaction transaction, string reason)> removed)
+            ReplaceChain(List<Block> newChain)
+        {
+            var removed = new List<(Transaction transaction, string reason)>();
+
+            lock (_chainLock)
+            {
+                if (newChain == null || newChain.Count == 0)
+                    return (false, "отримано порожній ланцюг", removed);
+
+                if (newChain.Count <= Chain.Count)
+                    return (false, $"ланцюг не довший за наш ({newChain.Count} блоків, у нас {Chain.Count})", removed);
+
+                if (newChain[0].Hash != Chain[0].Hash)
+                    return (false, "інший генезис-блок — це інша мережа", removed);
+
+                if (newChain.Skip(1).Any(b => b.DifficultyAtMining < Difficulty))
+                    return (false, $"у ланцюгу є блоки зі складністю меншою за {Difficulty}", removed);
+
+                //Пробуємо: тимчасово ставимо новий ланцюг і проганяємо ПОВНУ перевірку
+                var oldChain = Chain;
+                Chain = newChain;
+                var check = FindFirstError();
+                if (!check.IsValid)
+                {
+                    Chain = oldChain;   //відкат — свій ланцюг не втрачаємо
+                    return (false, $"ланцюг недійсний: {check.Message}", removed);
+                }
+
+                //1. Старий mempool перевіряємо відносно НОВОГО ланцюга
+                removed.AddRange(RevalidateMempool());
+
+                //2. Транзакції з наших відкинутих блоків, яких немає в новому ланцюгу, — назад у mempool
+                var orphaned = oldChain.Skip(1)
+                    .SelectMany(b => b.Transactions)
+                    .Where(t => !t.IsCoinbase && !IsAlreadyInChain(t.Id))
+                    .ToList();
+
+                int restored = 0;
+                foreach (var tx in orphaned)
+                {
+                    var (ok, reason) = SubmitTransaction(tx);
+                    if (ok) restored++;
+                    else removed.Add((tx, $"з відкинутого блоку, не повернута: {reason}"));
+                }
+
+                return (true, $"ланцюг замінено: тепер {Chain.Count} блоків (було {oldChain.Count}), " +
+                              $"повернуто з відкинутих блоків: {restored}", removed);
+            }
+        }
+
+        //Перевірка черги після заміни ланцюга: підтверджені та конфліктні — видаляємо
+        private List<(Transaction transaction, string reason)> RevalidateMempool()
+        {
+            return _mempool.Revalidate((tx, kept) =>
+            {
+                if (IsAlreadyInChain(tx.Id))
+                    return "вже підтверджена в новому ланцюгу";
+
+                if (!HasSufficientBalance(tx.From, tx.Amount, kept))
+                    return $"конфлікт з новим ланцюгом: недостатньо коштів (баланс {GetBalance(tx.From)})";
+
+                return null;   //валідна — залишається
+            });
+        }
+
         private static BlockValidationResult ChainError(Block block, ValidationError error, string? txId, string reason)
         {
             return new BlockValidationResult

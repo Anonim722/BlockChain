@@ -148,6 +148,36 @@ namespace BlockChain_1.Service
             }
         }
 
+        //Запит без даних (у Data — довжина нашого ланцюга, щоб JSON не був порожнім)
+        private NetworkMessage Request(string type)
+        {
+            return new NetworkMessage { Type = type, Data = JsonSerializer.SerializeToElement(_chain.Chain.Count) };
+        }
+
+        //Синхронізація після підключення: спочатку ланцюг; mempool запитаємо після відповіді CHAIN
+        public async Task SyncWithNetwork()
+        {
+            foreach (var peer in _peers.ToList())
+            {
+                if (await SendAsync(peer, Request("GET_CHAIN")))
+                {
+                    Console.WriteLine($"[P2P] Запитано ланцюг у {peer.ip}:{peer.port}");
+                }
+            }
+        }
+
+        //Окремо запросити тільки непідтверджені транзакції
+        public async Task RequestMempool()
+        {
+            foreach (var peer in _peers.ToList())
+            {
+                if (await SendAsync(peer, Request("GET_MEMPOOL")))
+                {
+                    Console.WriteLine($"[P2P] Запитано mempool у {peer.ip}:{peer.port}");
+                }
+            }
+        }
+
         // ===== Приймання =====
 
         public async Task ListenAsync()
@@ -236,6 +266,13 @@ namespace BlockChain_1.Service
                     else
                     {
                         Console.WriteLine($"\n[P2P] Блок #{block.Index} відхилено: {reason}");
+
+                        //Блок на нашій висоті, але з іншим PreviousHash — у мережі інша гілка. Просимо весь ланцюг
+                        if (block.Index == expected && block.PreviousHash != _chain.Chain[^1].Hash)
+                        {
+                            Console.WriteLine($"[P2P] Схоже на розгалуження — запитуємо весь ланцюг у {remoteIp}:{message.SenderPort}");
+                            await SendAsync(sender, Request("GET_CHAIN"));
+                        }
                     }
                     break;
 
@@ -280,6 +317,59 @@ namespace BlockChain_1.Service
                     {
                         Console.WriteLine($"\n[P2P] Транзакцію {tx.Id[..8]} відхилено: {txMessage}");
                     }
+                    break;
+                case "GET_CHAIN":
+                    var fullChain = _chain.Chain.ToList();
+                    Console.WriteLine($"\n[P2P] {remoteIp}:{message.SenderPort} просить ланцюг — надсилаємо {fullChain.Count} блоків");
+                    await SendAsync(sender, new NetworkMessage
+                    {
+                        Type = "CHAIN",
+                        Data = JsonSerializer.SerializeToElement(fullChain)
+                    });
+                    break;
+
+                case "CHAIN":
+                    var receivedChain = JsonSerializer.Deserialize<List<Block>>(message.Data);
+                    if (receivedChain == null) return;
+
+                    var (replaced, replaceMessage, removedTxs) = _chain.ReplaceChain(receivedChain);
+                    Console.WriteLine(replaced
+                        ? $"\n[P2P] ✔ {replaceMessage}"
+                        : $"\n[P2P] Ланцюг від {remoteIp}:{message.SenderPort} не прийнято: {replaceMessage}");
+
+                    foreach (var (removedTx, removeReason) in removedTxs)
+                    {
+                        Console.WriteLine($"[P2P]   🗑 {removedTx.Id[..8]} ({removedTx.Amount} монет): {removeReason}");
+                    }
+
+                    //Ланцюг синхронізовано (замінили або наш не коротший) — ТЕПЕР mempool
+                    await SendAsync(sender, Request("GET_MEMPOOL"));
+                    break;
+
+                case "GET_MEMPOOL":
+                    var pendingNow = _chain.PendingTransactions.ToList();
+                    Console.WriteLine($"\n[P2P] {remoteIp}:{message.SenderPort} просить mempool — надсилаємо {pendingNow.Count} транзакцій");
+                    await SendAsync(sender, new NetworkMessage
+                    {
+                        Type = "MEMPOOL",
+                        Data = JsonSerializer.SerializeToElement(pendingNow)
+                    });
+                    break;
+
+                case "MEMPOOL":
+                    var receivedPending = JsonSerializer.Deserialize<List<Transaction>>(message.Data);
+                    if (receivedPending == null) return;
+
+                    int addedCount = 0;
+                    foreach (var pendingTx in receivedPending)
+                    {
+                        if (_chain.IsInMempool(pendingTx.Id) || _chain.IsAlreadyInChain(pendingTx.Id)) continue;
+
+                        var (accepted, rejectReason) = _chain.SubmitTransaction(pendingTx);   //перевіряємо самі
+                        if (accepted) addedCount++;
+                        else Console.WriteLine($"[P2P]   ✘ {pendingTx.Id[..8]}: {rejectReason}");
+                    }
+                    Console.WriteLine($"\n[P2P] Mempool від {remoteIp}:{message.SenderPort}: отримано {receivedPending.Count}, додано {addedCount}");
                     break;
                 default:
                     Console.WriteLine($"[P2P] Невідомий тип повідомлення: {message.Type}");
