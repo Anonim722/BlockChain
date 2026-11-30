@@ -109,6 +109,8 @@ namespace BlockChain_1
                 }
                 Chain.Add(newBlock);
             }
+            ChainChanged?.Invoke();      // ← сюда
+
 
             if (_autoAdjust && newBlock.Index % _adjustmentInterval == 0)
             {
@@ -142,6 +144,7 @@ namespace BlockChain_1
                 }
                 Chain.Add(newBlock);
             }
+            ChainChanged?.Invoke();
 
             if (_autoAdjust && newBlock.Index % _adjustmentInterval == 0)
             {
@@ -596,6 +599,8 @@ namespace BlockChain_1
                     AdjustDifficulty();
                 }
 
+                ChainChanged?.Invoke();
+
                 return (true, $"Блок #{block.Index} додано");
             }
         }
@@ -646,7 +651,7 @@ namespace BlockChain_1
                     if (ok) restored++;
                     else removed.Add((tx, $"з відкинутого блоку, не повернута: {reason}"));
                 }
-
+                ChainChanged?.Invoke();
                 return (true, $"ланцюг замінено: тепер {Chain.Count} блоків (було {oldChain.Count}), " +
                               $"повернуто з відкинутих блоків: {restored}", removed);
             }
@@ -744,6 +749,7 @@ namespace BlockChain_1
             stopwatch.Stop();
             result.DurationSeconds = stopwatch.Elapsed.TotalSeconds;
             result.IsValidAfter = IsChainValid();
+            ChainChanged?.Invoke();
             return result;
         }
 

@@ -157,6 +157,9 @@ while (true)
 
     if (enter == "0" || enter == "exit")
     {
+        chainStorage.Save(blockChain.GetChainSnapshot());
+        walletStorage.Save(walletManager.GetAll());
+        Console.WriteLine($"[Storage] Збережено: {chainStorage.FullPath}");
         break;
     }
 
@@ -172,13 +175,7 @@ while (true)
         continue;
     }
 
-    if (enter == "0" || enter == "exit")
-    {
-        chainStorage.Save(blockChain.GetChainSnapshot());
-        walletStorage.Save(walletManager.GetAll());
-        Console.WriteLine($"[Storage] Збережено: {chainStorage.FullPath}");
-        break;
-    }
+
 
     if (enter == "addTr")
     {
