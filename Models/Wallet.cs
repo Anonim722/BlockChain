@@ -31,5 +31,7 @@ namespace BlockChain_1.Models
             ecdsa.ImportECPrivateKey(PrivateKey, out _);
             return ecdsa.SignData(data, HashAlgorithmName.SHA256);
         }
+        //Тільки для збереження у файл (у справжньому гаманці ключ шифрується паролем)
+        public byte[] ExportPrivateKey() => PrivateKey;
     }
 }

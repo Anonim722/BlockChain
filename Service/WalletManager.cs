@@ -11,6 +11,8 @@ namespace BlockChain_1.Service
         private readonly Dictionary<string, Wallet> _wallets =
             new Dictionary<string, Wallet>(StringComparer.OrdinalIgnoreCase);
 
+        //Спрацьовує, коли список гаманців змінився — щоб Program зберіг його у файл
+        public event Action? Changed;
         public int Count => _wallets.Count;
 
         //Створення гаманця з перевірками
@@ -35,7 +37,16 @@ namespace BlockChain_1.Service
 
             var wallet = _walletService.CreateWallet(name);
             _wallets.Add(name, wallet);
+            Changed?.Invoke();
             return (wallet, string.Empty);
+        }
+
+        //Додати вже існуючий гаманець (відновлений з файлу)
+        public bool Add(Wallet wallet)
+        {
+            if (!_wallets.TryAdd(wallet.Name, wallet)) return false;
+            Changed?.Invoke();
+            return true;
         }
 
         //Усі гаманці (відсортовані за ім'ям, тільки для читання)

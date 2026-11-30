@@ -29,6 +29,8 @@ namespace BlockChain_1
         private readonly Mempool _mempool = new Mempool();
         //Захист ланцюга від одночасної зміни з кількох потоків (меню + мережа)
         private readonly object _chainLock = new object();
+        //Спрацьовує після кожної зміни ланцюга — Program зберігає файл
+        public event Action? ChainChanged;
 
         //Максимальна кількість звичайних транзакцій у блоці (без coinbase)
         public int MaxTransactionsPerBlock { get; private set; } = 3;
@@ -755,6 +757,48 @@ namespace BlockChain_1
         private static string Short(string hash)
         {
             return hash.Length > 12 ? hash.Substring(0, 12) + "..." : hash;
+        }
+
+        //Копія ланцюга під замком — безпечно серіалізувати, поки мережа додає блоки
+        public List<Block> GetChainSnapshot()
+        {
+            lock (_chainLock)
+            {
+                return Chain.ToList();
+            }
+        }
+
+        //Відновлення з файлу: файлу НЕ довіряємо — повна перевірка, як для ланцюга з мережі
+        public (bool success, string message) RestoreChain(List<Block> saved)
+        {
+            lock (_chainLock)
+            {
+                if (saved == null || saved.Count == 0)
+                    return (false, "файл порожній");
+
+                if (saved[0].Hash != Chain[0].Hash)
+                    return (false, "інший генезис-блок");
+
+                if (!_autoAdjust && saved.Skip(1).Any(b => b.DifficultyAtMining < Difficulty))
+                    return (false, $"у файлі є блоки зі складністю меншою за {Difficulty}");
+
+                var oldChain = Chain;
+                Chain = saved;
+                var check = FindFirstError();
+                if (!check.IsValid)
+                {
+                    Chain = oldChain;   //відкат: лишаємо тільки генезис
+                    return (false, check.Message);
+                }
+
+                //Звичайний режим: складність продовжуємо з тієї, з якою майнили останній блок
+                if (_autoAdjust && saved.Count > 1)
+                {
+                    Difficulty = saved[^1].DifficultyAtMining;
+                }
+
+                return (true, $"відновлено {Chain.Count} блоків");
+            }
         }
 
         private void AdjustDifficulty()

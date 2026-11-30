@@ -394,6 +394,12 @@ namespace BlockChain_1.Service
                         Type = "CHAIN",
                         Data = JsonSerializer.SerializeToElement(fullChain)
                     });
+                    //Синхронізація в обидва боки: у запитувача ланцюг довший (наприклад, відновлений з файлу) — беремо його
+                    if (message.Data.ValueKind == JsonValueKind.Number && message.Data.GetInt32() > fullChain.Count)
+                    {
+                        Console.WriteLine($"[P2P] У {remoteIp}:{message.SenderPort} ланцюг довший — запитуємо його");
+                        await SendAsync(sender, Request("GET_CHAIN"));
+                    }
                     break;
 
                 case "CHAIN":
