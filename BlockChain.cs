@@ -277,6 +277,25 @@ namespace BlockChain_1
             return _balanceService.GetBalance(address, Chain);
         }
 
+        //Доступний баланс = підтверджений мінус вихідні транзакції, які ще чекають у mempool
+        public decimal GetAvailableBalance(string address)
+        {
+            var reserved = _mempool.PendingTransactions
+                .Where(t => t.From == address)
+                .Sum(t => t.Amount);
+            return GetBalance(address) - reserved;
+        }
+
+        //Усі підтверджені транзакції адреси: номер блоку, час блоку, транзакція
+        public List<(int blockIndex, DateTime time, Transaction tx)> GetHistory(string address)
+        {
+            return Chain
+                .SelectMany(b => b.Transactions
+                    .Where(t => t.From == address || t.To == address)
+                    .Select(t => (b.Index, b.TimeStamp, t)))
+                .ToList();
+        }
+
         //Винагорода за блок з указаним номером
         public decimal GetRewardForBlock(int blockIndex)
         {

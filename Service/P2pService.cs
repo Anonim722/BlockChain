@@ -134,7 +134,7 @@ namespace BlockChain_1.Service
         //Розіслати блок усім пірам
         public async Task BroadcastBlock(Block block)
         {
-            foreach (var peer in _peers.ToList())
+            foreach (var peer in Peers)
             {
                 if (await SendAsync(peer, BlockMessage(block)))
                 {
@@ -152,7 +152,7 @@ namespace BlockChain_1.Service
                 Data = JsonSerializer.SerializeToElement(tx)
             };
 
-            foreach (var peer in _peers.ToList())
+            foreach (var peer in Peers)
             {
                 if (except.HasValue && peer == except.Value) continue;   //назад відправнику не шлемо
 
@@ -195,7 +195,7 @@ namespace BlockChain_1.Service
                 Type = "GET_BLOCKS",
                 Data = JsonSerializer.SerializeToElement(new BlocksRequest { FromIndex = fromIndex })
             };
-            foreach (var peer in _peers.ToList())
+            foreach (var peer in Peers)
             {
                 if (await SendAsync(peer, message))
                 {
@@ -213,7 +213,7 @@ namespace BlockChain_1.Service
         //Синхронізація після підключення: спочатку ланцюг; mempool запитаємо після відповіді CHAIN
         public async Task SyncWithNetwork()
         {
-            foreach (var peer in _peers.ToList())
+            foreach (var peer in Peers)
             {
                 if (await SendAsync(peer, Request("GET_CHAIN")))
                 {
@@ -225,7 +225,7 @@ namespace BlockChain_1.Service
         //Окремо запросити тільки непідтверджені транзакції
         public async Task RequestMempool()
         {
-            foreach (var peer in _peers.ToList())
+            foreach (var peer in Peers)
             {
                 if (await SendAsync(peer, Request("GET_MEMPOOL")))
                 {
