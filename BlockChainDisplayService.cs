@@ -211,6 +211,22 @@ namespace BlockChain_1
                 Console.WriteLine($"     поточний Hash:   {c.CurrentHash}");
             }
         }
+
+        public void PrintChainCheck(BlockValidationResult r)
+        {
+            if (r.IsValid)
+            {
+                Console.WriteLine("✔ Ланцюжок пройшов перевірку: помилок не знайдено.");
+                return;
+            }
+
+            Console.WriteLine($"✘ Перший блок з помилкою: #{r.BlockIndex}");
+            Console.WriteLine($"  Причина:    {r.Error}");
+            Console.WriteLine($"  Опис:       {r.Message}");
+            Console.WriteLine(r.TransactionId != null
+                ? $"  Транзакція: {r.TransactionId}"
+                : "  Транзакція: — (помилка стосується всього блоку)");
+        }
     }
 }
 

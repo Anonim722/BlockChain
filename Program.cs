@@ -73,7 +73,7 @@ while (true)
 {
     Console.WriteLine();
     Console.WriteLine($"Menu (у mempool: {blockChain.PendingTransactions.Count})");
-    Console.WriteLine("addTr | add | display | validate | history | find | check | tamper | hide | remine | repair | experiment | rejectTest | signTest | clearTr | newWallet | wallets | findWallet | balance | balances | coinbaseTest | mempool | mempoolTest | vcSeed | verify | vcList | vcReport | forgeryTest | reward | halvingTest | merkle | merkleTest | audit | mempoolLog | mempoolRulesTest | proof | proofTest | integrity | integrityTest | exit");
+    Console.WriteLine("addTr | add | display | validate | history | find | check | tamper | hide | remine | repair | experiment | rejectTest | signTest | clearTr | newWallet | wallets | findWallet | balance | balances | coinbaseTest | mempool | mempoolTest | vcSeed | verify | vcList | vcReport | forgeryTest | reward | halvingTest | merkle | merkleTest | audit | mempoolLog | mempoolRulesTest | proof | proofTest | integrity | integrityTest | fullCheck | fullCheckTest | exit");
     Console.Write("> ");
     var enter = Console.ReadLine();
 
@@ -788,6 +788,67 @@ while (true)
         displayService.PrintCorruptedTransactions(test.FindCorruptedTransactions(block));
 
         Console.WriteLine($"\nПочатковий MerkleRoot досі збережений: {originalRoot == block.MerkleRoot}");
+    }
+    else if (enter == "fullCheck")
+    {
+        displayService.PrintChainCheck(blockChain.FindFirstError());
+    }
+    else if (enter == "fullCheckTest")
+    {
+        //Однаковий тестовий ланцюг для кожного сценарію
+        async Task<BlockChain> BuildTestChain()
+        {
+            var chain = new BlockChain(2, autoAdjust: false);
+            foreach (var name in new[] { "Alice", "Bob", "Charlie" })
+            {
+                await chain.AddBlockAsync(new List<Transaction>(), GetWallet(name).Address);   //блоки 1–3: стартові кошти
+            }
+            await chain.AddBlockAsync(new List<Transaction>
+        {
+            Tx("Alice", "Bob", 5), Tx("Bob", "Charlie", 3), Tx("Charlie", "Dave", 2)
+        }, GetWallet("Eve").Address);                                                      //блок 4
+            await chain.AddBlockAsync(new List<Transaction> { Tx("Dave", "Alice", 1) },
+                GetWallet("Eve").Address);                                                     //блок 5
+            return chain;
+        }
+
+        void Run(string title, BlockChain chain)
+        {
+            Console.WriteLine($"\n=== {title} ===");
+            displayService.PrintChainCheck(chain.FindFirstError());
+        }
+
+        var c0 = await BuildTestChain();
+        Run("0. Чесний ланцюг", c0);
+
+        var c1 = await BuildTestChain();
+        c1.Chain[4].Transactions[2].Amount = 300;
+        Run("1. Змінили суму транзакції (без перерахунку)", c1);
+
+        var c2 = await BuildTestChain();
+        c2.Chain[4].Transactions[2].Amount = 300;
+        c2.RepairChain(4);
+        Console.WriteLine($"\n(після перемайнінгу структурна перевірка IsChainValid = {c2.IsChainValid()})");
+        Run("2. Змінили суму і перемайнили блоки", c2);
+
+        var c3 = await BuildTestChain();
+        c3.Chain[3].PreviousHash = new string('0', 64);
+        Run("3. Розірвали зв'язок між блоками", c3);
+
+        var c4 = await BuildTestChain();
+        c4.Chain[4].Transactions[0].Amount = 1000;
+        c4.RepairChain(4);
+        Run("4. Майнер завищив собі нагороду і перемайнив", c4);
+
+        var c5 = await BuildTestChain();
+        c5.Chain[5].Transactions.Add(c5.Chain[4].Transactions[1]);
+        c5.RepairChain(5);
+        Run("5. Повтор старої транзакції в новому блоці", c5);
+
+        var c6 = await BuildTestChain();
+        c6.Chain[5].Transactions.Add(Tx("Dave", "Bob", 1000));
+        c6.RepairChain(5);
+        Run("6. Підписаний переказ без коштів", c6);
     }
     else
     {

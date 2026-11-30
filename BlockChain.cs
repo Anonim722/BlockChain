@@ -391,61 +391,113 @@ namespace BlockChain_1
         {
             for (int i = 0; i < Chain.Count; i++)
             {
+                var error = CheckBlockStructure(i);
+                if (error != null)
+                {
+                    return error;
+                }
+            }
+            return new BlockValidationResult(); //пошкоджень немає
+        }
+
+        //Повна перевірка від генезису: структура кожного блоку + кожна транзакція.
+        //Повертає перший блок з помилкою, причину і (якщо можна визначити) Id транзакції
+        public BlockValidationResult FindFirstError()
+        {
+            var seenIds = new HashSet<string>();                  //Id усіх уже перевірених транзакцій
+            var balances = new Dictionary<string, decimal>();     //баланси, відтворені блок за блоком
+
+            for (int i = 0; i < Chain.Count; i++)
+            {
                 var block = Chain[i];
 
-                //0. Чи відповідає Merkle Root транзакціям блоку
-                var computedRoot = _hashingService.ComputeMerkleRoot(block.Transactions);
-                if (block.MerkleRoot != computedRoot)
+                //1. Структура блоку
+                var structural = CheckBlockStructure(i);
+                if (structural != null)
                 {
-                    return new BlockValidationResult
+                    //Якщо не збігся MerkleRoot — шукаємо, яку саме транзакцію змінено
+                    if (structural.Error == ValidationError.InvalidMerkleRoot)
                     {
-                        BlockIndex = block.Index,
-                        Error = ValidationError.InvalidMerkleRoot,
-                        Message = $"Блок #{block.Index}: Merkle Root {Short(block.MerkleRoot)} " +
-                                  $"не відповідає транзакціям ({Short(computedRoot)}) — транзакції змінено"
-                    };
+                        var (corrupted, trusted) = FindCorruptedTransactions(block);
+                        if (trusted && corrupted.Count > 0)
+                        {
+                            structural.TransactionId = corrupted[0].TransactionId;
+                            structural.Message += $"; змінено транзакцій: {corrupted.Count}, перша на позиції {corrupted[0].Position}";
+                        }
+                    }
+                    return structural;
                 }
 
-                //1. Чи відповідає збережений Hash даним блоку
-                var recalculated = _hashingService.ComputeHash(block);
-                if (block.Hash != recalculated)
+                if (i == 0)
                 {
-                    return new BlockValidationResult
-                    {
-                        BlockIndex = block.Index,
-                        Error = ValidationError.InvalidHash,
-                        Message = $"Блок #{block.Index}: збережений Hash {Short(block.Hash)} " +
-                                  $"не відповідає обчисленому {Short(recalculated)} — дані змінено"
-                    };
+                    continue; //генезис-блок без транзакцій
                 }
 
-                //2. Чи не порушено зв'язок з попереднім блоком
-                if (i > 0 && block.PreviousHash != Chain[i - 1].Hash)
+                //2. Coinbase: перша транзакція, правильна нагорода
+                if (block.Transactions.Count == 0 || !block.Transactions[0].IsCoinbase)
                 {
-                    return new BlockValidationResult
-                    {
-                        BlockIndex = block.Index,
-                        Error = ValidationError.BrokenPreviousHash,
-                        Message = $"Блок #{block.Index}: PreviousHash {Short(block.PreviousHash)} " +
-                                  $"не дорівнює Hash блоку #{Chain[i - 1].Index} ({Short(Chain[i - 1].Hash)})"
-                    };
+                    return ChainError(block, ValidationError.InvalidCoinbase, null,
+                        "перша транзакція блоку має бути coinbase (нагорода майнеру)");
                 }
 
-                //3. Proof of Work — за складністю, з якою блок майнили
-                var target = new string('0', block.DifficultyAtMining);
-                if (!block.Hash.StartsWith(target))
+                var coinbase = block.Transactions[0];
+                var expectedReward = GetRewardForBlock(block.Index);
+                if (coinbase.From != "Coinbase" || coinbase.Amount != expectedReward)
                 {
-                    return new BlockValidationResult
+                    return ChainError(block, ValidationError.InvalidCoinbase, coinbase.Id,
+                        $"нагорода {coinbase.Amount}, а за правилами має бути {expectedReward}");
+                }
+
+                //3. Кожна транзакція по порядку
+                foreach (var tx in block.Transactions)
+                {
+                    if (!seenIds.Add(tx.Id))
                     {
-                        BlockIndex = block.Index,
-                        Error = ValidationError.InvalidProofOfWork,
-                        Message = $"Блок #{block.Index}: Hash {Short(block.Hash)} не починається " +
-                                  $"з {block.DifficultyAtMining} нулів — Proof of Work не виконано"
-                    };
+                        return ChainError(block, ValidationError.DuplicateTransaction, tx.Id,
+                            "транзакція з таким Id уже була раніше в ланцюгу");
+                    }
+
+                    if (tx.IsCoinbase)
+                    {
+                        if (tx != coinbase)
+                        {
+                            return ChainError(block, ValidationError.InvalidCoinbase, tx.Id,
+                                "у блоці більше однієї coinbase-транзакції");
+                        }
+                        balances[tx.To] = balances.GetValueOrDefault(tx.To) + tx.Amount;
+                        continue;
+                    }
+
+                    var (isValid, reason) = _transactionService.ValidateTransaction(tx);
+                    if (!isValid)
+                    {
+                        return ChainError(block, ValidationError.InvalidTransaction, tx.Id, reason);
+                    }
+
+                    var available = balances.GetValueOrDefault(tx.From);
+                    if (tx.Amount > available)
+                    {
+                        return ChainError(block, ValidationError.InsufficientFunds, tx.Id,
+                            $"у відправника було {available}, а переказ на {tx.Amount}");
+                    }
+
+                    balances[tx.From] = available - tx.Amount;
+                    balances[tx.To] = balances.GetValueOrDefault(tx.To) + tx.Amount;
                 }
             }
 
-            return new BlockValidationResult(); //пошкоджень немає
+            return new BlockValidationResult { Message = "Ланцюжок пройшов перевірку" };
+        }
+
+        private static BlockValidationResult ChainError(Block block, ValidationError error, string? txId, string reason)
+        {
+            return new BlockValidationResult
+            {
+                BlockIndex = block.Index,
+                Error = error,
+                TransactionId = txId,
+                Message = $"Блок #{block.Index}: {reason}"
+            };
         }
 
         //Рівень 2: порівнює поточні хеші транзакцій з еталонними
@@ -599,6 +651,67 @@ namespace BlockChain_1
         {
             var current = _hashingService.ComputeMerkleRoot(block.Transactions);
             return (current == block.MerkleRoot, block.MerkleRoot, current);
+        }
+
+        //Структурна перевірка одного блоку. null — якщо все гаразд
+        private BlockValidationResult? CheckBlockStructure(int i)
+        {
+
+
+            var block = Chain[i];
+
+            //0. Чи відповідає Merkle Root транзакціям блоку
+            var computedRoot = _hashingService.ComputeMerkleRoot(block.Transactions);
+            if (block.MerkleRoot != computedRoot)
+            {
+                return new BlockValidationResult
+                {
+                    BlockIndex = block.Index,
+                    Error = ValidationError.InvalidMerkleRoot,
+                    Message = $"Блок #{block.Index}: Merkle Root {Short(block.MerkleRoot)} " +
+                              $"не відповідає транзакціям ({Short(computedRoot)}) — транзакції змінено"
+                };
+            }
+
+            //1. Чи відповідає збережений Hash даним блоку
+            var recalculated = _hashingService.ComputeHash(block);
+            if (block.Hash != recalculated)
+            {
+                return new BlockValidationResult
+                {
+                    BlockIndex = block.Index,
+                    Error = ValidationError.InvalidHash,
+                    Message = $"Блок #{block.Index}: збережений Hash {Short(block.Hash)} " +
+                              $"не відповідає обчисленому {Short(recalculated)} — дані змінено"
+                };
+            }
+
+            //2. Чи не порушено зв'язок з попереднім блоком
+            if (i > 0 && block.PreviousHash != Chain[i - 1].Hash)
+            {
+                return new BlockValidationResult
+                {
+                    BlockIndex = block.Index,
+                    Error = ValidationError.BrokenPreviousHash,
+                    Message = $"Блок #{block.Index}: PreviousHash {Short(block.PreviousHash)} " +
+                              $"не дорівнює Hash блоку #{Chain[i - 1].Index} ({Short(Chain[i - 1].Hash)})"
+                };
+            }
+
+            //3. Proof of Work — за складністю, з якою блок майнили
+            var target = new string('0', block.DifficultyAtMining);
+            if (!block.Hash.StartsWith(target))
+            {
+                return new BlockValidationResult
+                {
+                    BlockIndex = block.Index,
+                    Error = ValidationError.InvalidProofOfWork,
+                    Message = $"Блок #{block.Index}: Hash {Short(block.Hash)} не починається " +
+                              $"з {block.DifficultyAtMining} нулів — Proof of Work не виконано"
+                };
+            }
+
+            return null; //структура блоку в порядку
         }
     }
 }
