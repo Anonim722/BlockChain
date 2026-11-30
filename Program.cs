@@ -96,7 +96,7 @@ while (true)
 {
     Console.WriteLine();
     Console.WriteLine($"Menu (у mempool: {blockChain.PendingTransactions.Count})");
-    Console.WriteLine("addTr | add | display | validate | history | find | check | tamper | hide | remine | repair | experiment | rejectTest | signTest | clearTr | newWallet | wallets | findWallet | balance | balances | coinbaseTest | mempool | mempoolTest | vcSeed | verify | vcList | vcReport | forgeryTest | reward | halvingTest | merkle | merkleTest | audit | mempoolLog | mempoolRulesTest | proof | proofTest | integrity | integrityTest | fullCheck | fullCheckTest | peers | addPeer | sendFake | sendTo | balanceOf | myIp | rebroadcast | rebroadcastFrom | sync | offline | online | exit");
+    Console.WriteLine("addTr | add | display | validate | history | find | check | tamper | hide | remine | repair | experiment | rejectTest | signTest | clearTr | newWallet | wallets | findWallet | balance | balances | coinbaseTest | mempool | mempoolTest | vcSeed | verify | vcList | vcReport | forgeryTest | reward | halvingTest | merkle | merkleTest | audit | mempoolLog | mempoolRulesTest | proof | proofTest | integrity | integrityTest | fullCheck | fullCheckTest | peers | addPeer | sendFake | sendTo | balanceOf | myIp | rebroadcast | rebroadcastFrom | sync | offline | online | sendFake | sendFakeTx | exit");
     Console.Write("> ");
     var enter = Console.ReadLine();
 
@@ -132,7 +132,14 @@ while (true)
         try
         {
             var tx = transactionService.CreateTransaction(fromWallet, toWallet.Address, amount);
-            displayService.PrintVerificationResult(center.Submit(tx));
+            var verification = center.Submit(tx);
+            displayService.PrintVerificationResult(verification);
+
+            //Прийнята локально — поширюємо в мережу
+            if (verification.IsValid && p2p != null)
+            {
+                await p2p.BroadcastTransaction(tx);
+            }
         }
 
         catch (ArgumentException ex)
@@ -951,8 +958,14 @@ while (true)
         try
         {
             var tx = transactionService.CreateTransaction(fromWallet, toAddress, sendAmount);
-            displayService.PrintVerificationResult(center.Submit(tx));
-            Console.WriteLine("Транзакція в mempool. Тепер 'add', щоб замайнити блок і розіслати його мережі.");
+            var verification = center.Submit(tx);
+            displayService.PrintVerificationResult(verification);
+
+            if (verification.IsValid && p2p != null)
+            {
+                await p2p.BroadcastTransaction(tx);
+                Console.WriteLine("Транзакцію поширено в мережу. Будь-яка нода може її замайнити ('add').");
+            }
         }
         catch (ArgumentException ex)
         {
@@ -1010,6 +1023,15 @@ while (true)
         if (p2p == null) { Console.WriteLine("Програма запущена не в P2P-режимі."); continue; }
         p2p.IsOnline = true;
         Console.WriteLine($"Вузол ОНЛАЙН. Останній блок: #{blockChain.Chain[blockChain.Chain.Count - 1].Index}");
+    }
+    else if (enter == "sendFakeTx")
+    {
+        //Атака: підписуємо 1 монету, потім міняємо суму на 500 і розсилаємо без своєї перевірки
+        if (p2p == null) { Console.WriteLine("Програма запущена не в P2P-режимі."); continue; }
+        var fakeTx = transactionService.CreateTransaction(GetWallet("Alice"), GetWallet("Eve").Address, 1);
+        fakeTx.Amount = 500;   //підпис був на суму 1 — тепер він не збігається
+        Console.WriteLine("Розсилаємо підроблену транзакцію (у свій mempool НЕ додаємо)...");
+        await p2p.BroadcastTransaction(fakeTx);
     }
     else
     {

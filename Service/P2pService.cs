@@ -87,6 +87,26 @@ namespace BlockChain_1.Service
             }
         }
 
+        //Розіслати транзакцію всім пірам, крім того, від кого її отримали
+        public async Task BroadcastTransaction(Transaction tx, (string ip, int port)? except = null)
+        {
+            var message = new NetworkMessage
+            {
+                Type = "TRANSACTION",
+                Data = JsonSerializer.SerializeToElement(tx)
+            };
+
+            foreach (var peer in _peers.ToList())
+            {
+                if (except.HasValue && peer == except.Value) continue;   //назад відправнику не шлемо
+
+                if (await SendAsync(peer, message))
+                {
+                    Console.WriteLine($"[P2P] Транзакцію {tx.Id[..8]} надіслано на {peer.ip}:{peer.port}");
+                }
+            }
+        }
+
         //Рівень 3: повторно розіслати блок за індексом
         public async Task BroadcastBlockByIndex(int index)
         {
@@ -241,6 +261,26 @@ namespace BlockChain_1.Service
                     }
                     break;
 
+                case "TRANSACTION":
+                    var tx = JsonSerializer.Deserialize<Transaction>(message.Data);
+                    if (tx == null) return;
+
+                    //Уже знаємо цю транзакцію — не дублюємо і не пересилаємо (кінець "кола")
+                    if (_chain.IsInMempool(tx.Id) || _chain.IsAlreadyInChain(tx.Id)) return;
+
+                    //Нода САМА перевіряє транзакцію: підпис, адреса, баланс, ліміти mempool
+                    var (added, txMessage) = _chain.SubmitTransaction(tx);
+                    if (added)
+                    {
+                        Console.WriteLine($"\n[P2P] Отримано транзакцію {tx.Id[..8]} ({tx.Amount} монет) від " +
+                                          $"{remoteIp}:{message.SenderPort} → додано в mempool");
+                        await BroadcastTransaction(tx, sender);   //gossip далі, крім відправника
+                    }
+                    else
+                    {
+                        Console.WriteLine($"\n[P2P] Транзакцію {tx.Id[..8]} відхилено: {txMessage}");
+                    }
+                    break;
                 default:
                     Console.WriteLine($"[P2P] Невідомий тип повідомлення: {message.Type}");
                     break;

@@ -324,6 +324,11 @@ namespace BlockChain_1
             return Chain.Any(block => block.Transactions.Any(t => t.Id == txId));
         }
 
+        //Чи є транзакція з таким Id у mempool (для P2P: щоб не обробляти повторно)
+        public bool IsInMempool(string txId)
+        {
+            return _mempool.PendingTransactions.Any(t => t.Id == txId);
+        }
 
         //Додати транзакцію в mempool — з перевірками, яких сам mempool зробити не може
         //Подати транзакцію в mempool
@@ -334,23 +339,25 @@ namespace BlockChain_1
                 return (false, "Транзакція відсутня");
             }
 
-            //Рівень 1: вже підтверджену транзакцію не приймаємо — перевірка першою
-            if (IsAlreadyInChain(tx.Id))
+            lock (_chainLock)   //транзакції приходять і з меню, і з мережі одночасно
             {
-                return _mempool.Reject(tx, "Транзакція з таким Id вже є в Blockchain (повторна відправка)");
+                //Рівень 1: вже підтверджену транзакцію не приймаємо — перевірка першою
+                if (IsAlreadyInChain(tx.Id))
+                {
+                    return _mempool.Reject(tx, "Транзакція з таким Id вже є в Blockchain (повторна відправка)");
+                }
+
+                CleanupMempool();
+
+                if (!tx.IsCoinbase &&
+                    !HasSufficientBalance(tx.From, tx.Amount, _mempool.PendingTransactions.ToList()))
+                {
+                    return _mempool.Reject(tx, $"Недостатньо коштів: баланс {GetBalance(tx.From)}, " +
+                                               "частина вже може бути зарезервована в mempool");
+                }
+
+                return _mempool.AddTransaction(tx);
             }
-
-            //Перевірка черги: прострочені та підтверджені не повинні "резервувати" баланс
-            CleanupMempool();
-
-            if (!tx.IsCoinbase &&
-                !HasSufficientBalance(tx.From, tx.Amount, _mempool.PendingTransactions.ToList()))
-            {
-                return _mempool.Reject(tx, $"Недостатньо коштів: баланс {GetBalance(tx.From)}, " +
-                                           "частина вже може бути зарезервована в mempool");
-            }
-
-            return _mempool.AddTransaction(tx);
         }
 
         //Перевірка черги: видаляє прострочені та вже підтверджені транзакції
@@ -728,6 +735,8 @@ namespace BlockChain_1
 
             return null;
         }
+
+      
 
         //Рівень 1: чи змінювалися транзакції блоку після його створення
         public (bool isValid, string storedRoot, string currentRoot) CheckMerkleIntegrity(Block block)
