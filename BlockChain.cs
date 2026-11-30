@@ -27,6 +27,8 @@ namespace BlockChain_1
         public const int HalvingInterval = 5;
         //Пул транзакцій, що очікують на блок (додавати тільки через AddTransaction)
         private readonly Mempool _mempool = new Mempool();
+        //Захист ланцюга від одночасної зміни з кількох потоків (меню + мережа)
+        private readonly object _chainLock = new object();
 
         //Максимальна кількість звичайних транзакцій у блоці (без coinbase)
         public int MaxTransactionsPerBlock { get; private set; } = 3;
@@ -62,7 +64,8 @@ namespace BlockChain_1
             var genesisBlock = new Block
             {
                 Index = 0,
-                TimeStamp = DateTime.UtcNow,
+                //Генезис однаковий на всіх вузлах мережі (як у Bitcoin — "зашитий" у код)
+                TimeStamp = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
                 Transactions = new List<Transaction>(),
                 PreviousHash = "0",
                 DifficultyAtMining = 0
@@ -94,7 +97,16 @@ namespace BlockChain_1
             var newBlock = CreateNewBlock(transactions, minerAddress);
             MiningRunsCount++;
             _miningService.MineBlock(newBlock, Difficulty);
-            Chain.Add(newBlock);
+            lock (_chainLock)
+            {
+                //Поки йшов майнінг, інший вузол міг додати свій блок — тоді наш застарів
+                if (Chain[Chain.Count - 1].Hash != newBlock.PreviousHash)
+                {
+                    result.Errors.Add("Поки йшов майнінг, у ланцюг додано блок від іншого вузла — наш блок застарів");
+                    return result;
+                }
+                Chain.Add(newBlock);
+            }
 
             if (_autoAdjust && newBlock.Index % _adjustmentInterval == 0)
             {
@@ -118,7 +130,16 @@ namespace BlockChain_1
             var newBlock = CreateNewBlock(transactions, minerAddress);
             MiningRunsCount++;
             await _miningService.MineBlockParallelAsync(newBlock, Difficulty, Environment.ProcessorCount);
-            Chain.Add(newBlock);
+            lock (_chainLock)
+            {
+                //Поки йшов майнінг, інший вузол міг додати свій блок — тоді наш застарів
+                if (Chain[Chain.Count - 1].Hash != newBlock.PreviousHash)
+                {
+                    result.Errors.Add("Поки йшов майнінг, у ланцюг додано блок від іншого вузла — наш блок застарів");
+                    return result;
+                }
+                Chain.Add(newBlock);
+            }
 
             if (_autoAdjust && newBlock.Index % _adjustmentInterval == 0)
             {
@@ -487,6 +508,68 @@ namespace BlockChain_1
             }
 
             return new BlockValidationResult { Message = "Ланцюжок пройшов перевірку" };
+        }
+
+        //Перевірка блоку, що прийшов від іншого вузла. null — усе гаразд, інакше причина
+        public string? ValidateIncomingBlock(Block block)
+        {
+            var last = Chain[Chain.Count - 1];
+
+            if (block.Index != last.Index + 1)
+                return $"очікувався блок #{last.Index + 1}, а прийшов #{block.Index}";
+
+            if (block.PreviousHash != last.Hash)
+                return "PreviousHash не збігається з останнім блоком (інша гілка або інший генезис)";
+
+            if (block.DifficultyAtMining < Difficulty)
+                return $"складність {block.DifficultyAtMining} менша за потрібну {Difficulty}";
+
+            if (block.MerkleRoot != _hashingService.ComputeMerkleRoot(block.Transactions))
+                return "MerkleRoot не відповідає транзакціям";
+
+            if (block.Hash != _hashingService.ComputeHash(block))
+                return "Hash не відповідає даним блоку";
+
+            if (!block.Hash.StartsWith(new string('0', block.DifficultyAtMining)))
+                return "Proof of Work не виконано";
+
+            if (block.Transactions.Count == 0 || !block.Transactions[0].IsCoinbase)
+                return "перша транзакція має бути coinbase";
+
+            var coinbase = block.Transactions[0];
+            var reward = GetRewardForBlock(block.Index);
+            if (coinbase.From != "Coinbase" || coinbase.Amount != reward)
+                return $"неправильна нагорода: {coinbase.Amount}, за правилами {reward}";
+
+            //Звичайні транзакції — тими самими правилами, що й локальні (підпис, повтори, баланс)
+            var errors = ValidateTransactionsForNewBlock(block.Transactions.Skip(1).ToList());
+            if (errors.Count > 0)
+                return string.Join("; ", errors);
+
+            return null;
+        }
+
+        //Додати блок від іншого вузла (на дошці — TryAddBlock)
+        public (bool success, string message) TryAddBlock(Block block)
+        {
+            lock (_chainLock)
+            {
+                var error = ValidateIncomingBlock(block);
+                if (error != null)
+                {
+                    return (false, error);
+                }
+
+                Chain.Add(block);
+                _mempool.RemoveTransactions(block.Transactions);   //ці транзакції вже підтверджені
+
+                if (_autoAdjust && block.Index % _adjustmentInterval == 0)
+                {
+                    AdjustDifficulty();
+                }
+
+                return (true, $"Блок #{block.Index} додано");
+            }
         }
 
         private static BlockValidationResult ChainError(Block block, ValidationError error, string? txId, string reason)

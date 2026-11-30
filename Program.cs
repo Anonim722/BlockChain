@@ -4,7 +4,12 @@ using BlockChain_1.Models;
 
 Console.OutputEncoding = System.Text.Encoding.UTF8;
 
-var blockChain = new BlockChain(4);
+Console.WriteLine("Режим: 1 — звичайний, 2 — P2P-вузол");
+var p2pMode = (Console.ReadLine() ?? "").Trim() == "2";
+P2pService? p2p = null;
+
+//У P2P-режимі — без автокорекції: складність однакова на всіх вузлах, і майнінг швидкий
+var blockChain = p2pMode ? new BlockChain(3, autoAdjust: false) : new BlockChain(4);
 var displayService = new BlockChainDisplayService();
 var transactionService = new TransactionService();
 
@@ -31,49 +36,63 @@ Transaction Tx(string from, string to, decimal amount)
     return transactionService.CreateTransaction(GetWallet(from), GetWallet(to).Address, amount);
 }
 
-
-
 var hashingService = new HashingService();   //"зловмиснику" алгоритм хешування відомий
 
-//Кожен гаманець майнить по блоку і отримує нагороду — це його стартові кошти
-Console.WriteLine("Початкові кошти: кожен гаманець майнить блок...");
-foreach (var w in walletManager.GetAll())
+if (p2pMode)
 {
-    blockChain.AddBlock(new List<Transaction>(), w.Address);
+    Console.Write("Порт цього вузла (наприклад 5001): ");
+    var port = int.TryParse(Console.ReadLine(), out var p) ? p : 5001;
+    p2p = new P2pService(blockChain, port);
+    _ = p2p.ListenAsync();   //слухаємо у фоні, меню працює паралельно
+
+    Console.Write("Порт іншого вузла (Enter — пропустити): ");
+    if (int.TryParse(Console.ReadLine(), out var otherPort))
+    {
+        p2p.AddPeer("127.0.0.1", otherPort);
+    }
 }
 
-blockChain.AddBlock(new List<Transaction>
+if (!p2pMode)
 {
-    Tx("Alice", "Bob", 10),
-    Tx("Bob", "Charlie", 5),
-    Tx("Charlie", "Dave", 2)
-}, GetWallet("Alice").Address);
-blockChain.AddBlock(new List<Transaction>
-{
-    Tx("Dave", "Alice", 7),
-    Tx("Eve", "Bob", 15),
-    Tx("Alice", "Eve", 3.5m)
-}, GetWallet("Bob").Address);
-blockChain.AddBlock(new List<Transaction>
-{
-    Tx("Bob", "Alice", 4),
-    Tx("Charlie", "Eve", 12),
-    Tx("Eve", "Dave", 1.25m) 
-}, GetWallet("Charlie").Address);
-blockChain.AddBlock(new List<Transaction>
-{
-    Tx("Alice", "Charlie", 20),
-    Tx("Dave", "Bob", 6),
-    Tx("Bob", "Eve", 9)
-}, GetWallet("Dave").Address);
+    //Кожен гаманець майнить по блоку і отримує нагороду — це його стартові кошти
+    Console.WriteLine("Початкові кошти: кожен гаманець майнить блок...");
+    foreach (var w in walletManager.GetAll())
+    {
+        blockChain.AddBlock(new List<Transaction>(), w.Address);
+    }
 
+    blockChain.AddBlock(new List<Transaction>
+    {
+        Tx("Alice", "Bob", 10),
+        Tx("Bob", "Charlie", 5),
+        Tx("Charlie", "Dave", 2)
+    }, GetWallet("Alice").Address);
+    blockChain.AddBlock(new List<Transaction>
+    {
+        Tx("Dave", "Alice", 7),
+        Tx("Eve", "Bob", 15),
+        Tx("Alice", "Eve", 3.5m)
+    }, GetWallet("Bob").Address);
+    blockChain.AddBlock(new List<Transaction>
+    {
+        Tx("Bob", "Alice", 4),
+        Tx("Charlie", "Eve", 12),
+        Tx("Eve", "Dave", 1.25m) 
+    }, GetWallet("Charlie").Address);
+    blockChain.AddBlock(new List<Transaction>
+    {
+        Tx("Alice", "Charlie", 20),
+        Tx("Dave", "Bob", 6),
+        Tx("Bob", "Eve", 9)
+    }, GetWallet("Dave").Address);
+}
 
 
 while (true)
 {
     Console.WriteLine();
     Console.WriteLine($"Menu (у mempool: {blockChain.PendingTransactions.Count})");
-    Console.WriteLine("addTr | add | display | validate | history | find | check | tamper | hide | remine | repair | experiment | rejectTest | signTest | clearTr | newWallet | wallets | findWallet | balance | balances | coinbaseTest | mempool | mempoolTest | vcSeed | verify | vcList | vcReport | forgeryTest | reward | halvingTest | merkle | merkleTest | audit | mempoolLog | mempoolRulesTest | proof | proofTest | integrity | integrityTest | fullCheck | fullCheckTest | exit");
+    Console.WriteLine("addTr | add | display | validate | history | find | check | tamper | hide | remine | repair | experiment | rejectTest | signTest | clearTr | newWallet | wallets | findWallet | balance | balances | coinbaseTest | mempool | mempoolTest | vcSeed | verify | vcList | vcReport | forgeryTest | reward | halvingTest | merkle | merkleTest | audit | mempoolLog | mempoolRulesTest | proof | proofTest | integrity | integrityTest | fullCheck | fullCheckTest | peers | addPeer | sendFake | exit");
     Console.Write("> ");
     var enter = Console.ReadLine();
 
@@ -132,6 +151,10 @@ while (true)
 
         if (result.Success)
         {
+            if (p2p != null && result.Block != null)
+            {
+                await p2p.BroadcastBlock(result.Block);
+            }
             Console.WriteLine($"{miner.Name} отримав нагороду {result.Block!.Transactions[0].Amount}. " +
                   $"У mempool лишилось: {blockChain.PendingTransactions.Count}");
         }
@@ -849,6 +872,43 @@ while (true)
         c6.Chain[5].Transactions.Add(Tx("Dave", "Bob", 1000));
         c6.RepairChain(5);
         Run("6. Підписаний переказ без коштів", c6);
+    }
+    else if (enter == "peers")
+    {
+        if (p2p == null) { Console.WriteLine("Програма запущена не в P2P-режимі."); continue; }
+        if (p2p.Peers.Count == 0) Console.WriteLine("Пірів немає.");
+        foreach (var (ip, peerPort) in p2p.Peers)
+        {
+            Console.WriteLine($"{ip}:{peerPort}");
+        }
+    }
+    else if (enter == "addPeer")
+    {
+        if (p2p == null) { Console.WriteLine("Програма запущена не в P2P-режимі."); continue; }
+        Console.Write("Порт піра: ");
+        if (int.TryParse(Console.ReadLine(), out var newPeerPort))
+        {
+            p2p.AddPeer("127.0.0.1", newPeerPort);
+        }
+    }
+    else if (enter == "sendFake")
+    {
+        //Атака "зловмисного вузла": чесно замайнений блок, але з нагородою 1000
+        if (p2p == null) { Console.WriteLine("Програма запущена не в P2P-режимі."); continue; }
+        var last = blockChain.Chain[blockChain.Chain.Count - 1];
+        var fake = new Block
+        {
+            Index = last.Index + 1,
+            TimeStamp = DateTime.UtcNow,
+            PreviousHash = last.Hash,
+            DifficultyAtMining = blockChain.Difficulty,
+            Transactions = new List<Transaction> { Transaction.CreateCoinbaseTransaction(GetWallet("Eve").Address, 1000) }
+        };
+        fake.MerkleRoot = hashingService.ComputeMerkleRoot(fake.Transactions);
+        fake.ReferenceTransactionHashes = fake.Transactions.Select(hashingService.ComputeLeafHash).ToList();
+        new MiningService(hashingService).MineBlock(fake, fake.DifficultyAtMining);
+        Console.WriteLine("Розсилаємо підроблений блок (у свій ланцюг НЕ додаємо)...");
+        await p2p.BroadcastBlock(fake);
     }
     else
     {
