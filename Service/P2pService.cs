@@ -12,6 +12,8 @@ namespace BlockChain_1.Service
         private readonly TcpListener _listener;
         private readonly int _port;
         private readonly List<(string ip, int port)> _peers = new List<(string ip, int port)>();
+        private readonly object _peersLock = new object();   //список пірів змінюють і меню, і мережа
+        private readonly HashSet<string> _localIps;          //усі IP цього комп'ютера
 
         //false — вузол "відключений": не приймає і не надсилає (імітація втрати зв'язку)
         public bool IsOnline { get; set; } = true;
@@ -21,22 +23,76 @@ namespace BlockChain_1.Service
             _chain = chain;
             _port = port;
             _listener = new TcpListener(IPAddress.Any, port);
+            _localIps = GetLocalIps();
         }
 
-        public IReadOnlyList<(string ip, int port)> Peers => _peers.AsReadOnly();
-
-        public void AddPeer(string ip, int port)
+        //Знімок списку пірів (копія — безпечно перебирати, поки мережа додає нових)
+        public IReadOnlyList<(string ip, int port)> Peers
         {
-            if (port == _port && (ip == "127.0.0.1" || ip == "localhost"))
+            get
             {
-                Console.WriteLine("[P2P] Не можна додати самого себе.");
-                return;
+                lock (_peersLock)
+                {
+                    return _peers.ToList();
+                }
             }
-            if (!_peers.Exists(p => p.ip == ip && p.port == port))
+        }
+
+        //Додати пір. true — якщо це НОВА адреса (потрібно для поширення списків)
+        public bool AddPeer(string ip, int port)
+        {
+            ip = NormalizeIp(ip);
+
+            if (port <= 0 || port > 65535) return false;
+
+            if (IsSelf(ip, port))
             {
+                Console.WriteLine($"[P2P] Пропущено власну адресу {ip}:{port}");
+                return false;
+            }
+
+            lock (_peersLock)
+            {
+                if (_peers.Exists(p => p.ip == ip && p.port == port)) return false;   //дублікат
                 _peers.Add((ip, port));
-                Console.WriteLine($"[P2P] Новий пір: {ip}:{port}");
             }
+
+            Console.WriteLine($"[P2P] Новий пір: {ip}:{port}");
+            return true;
+        }
+
+        //"localhost" і "127.0.0.1" — одна адреса, інакше з'являться дублікати
+        private static string NormalizeIp(string ip)
+        {
+            ip = ip.Trim();
+            return ip == "localhost" ? "127.0.0.1" : ip;
+        }
+
+        //Наш порт на будь-якому нашому IP = ми самі
+        private bool IsSelf(string ip, int port)
+        {
+            return port == _port && (ip.StartsWith("127.") || _localIps.Contains(ip));
+        }
+
+        //IP-адреси цього комп'ютера (локальна мережа + loopback)
+        private static HashSet<string> GetLocalIps()
+        {
+            var ips = new HashSet<string> { "127.0.0.1" };
+            try
+            {
+                foreach (var address in Dns.GetHostAddresses(Dns.GetHostName()))
+                {
+                    if (address.AddressFamily == AddressFamily.InterNetwork)
+                    {
+                        ips.Add(address.ToString());
+                    }
+                }
+            }
+            catch (SocketException)
+            {
+                //немає мережі — залишається тільки 127.0.0.1
+            }
+            return ips;
         }
 
         // ===== Надсилання =====
@@ -178,6 +234,18 @@ namespace BlockChain_1.Service
             }
         }
 
+        //Запитати у всіх відомих пірів їхні списки сусідів
+        public async Task DiscoverPeers()
+        {
+            foreach (var peer in Peers)
+            {
+                if (await SendAsync(peer, Request("GET_PEERS")))
+                {
+                    Console.WriteLine($"[P2P] Запитано список пірів у {peer.ip}:{peer.port}");
+                }
+            }
+        }
+
         // ===== Приймання =====
 
         public async Task ListenAsync()
@@ -227,8 +295,8 @@ namespace BlockChain_1.Service
         {
             var sender = (remoteIp, message.SenderPort);
 
-            //Запам'ятовуємо того, хто нам пише — він теж вузол мережі
-            if (message.SenderPort > 0 && !_peers.Exists(p => p.ip == remoteIp && p.port == message.SenderPort))
+            //Запам'ятовуємо того, хто нам пише (AddPeer сам відкине дублікат і власну адресу)
+            if (message.SenderPort > 0)
             {
                 AddPeer(remoteIp, message.SenderPort);
             }
@@ -370,6 +438,48 @@ namespace BlockChain_1.Service
                         else Console.WriteLine($"[P2P]   ✘ {pendingTx.Id[..8]}: {rejectReason}");
                     }
                     Console.WriteLine($"\n[P2P] Mempool від {remoteIp}:{message.SenderPort}: отримано {receivedPending.Count}, додано {addedCount}");
+                    break;
+                case "GET_PEERS":
+                    //Відповідаємо списком усіх, кого знаємо, — крім самого запитувача
+                    var knownPeers = Peers
+                        .Where(p => !(p.ip == remoteIp && p.port == message.SenderPort))
+                        .Select(p => new PeerAddress { Ip = p.ip, Port = p.port })
+                        .ToList();
+
+                    Console.WriteLine($"\n[P2P] {remoteIp}:{message.SenderPort} просить список пірів — надсилаємо {knownPeers.Count}");
+                    await SendAsync(sender, new NetworkMessage
+                    {
+                        Type = "PEERS",
+                        Data = JsonSerializer.SerializeToElement(knownPeers)
+                    });
+                    break;
+
+                case "PEERS":
+                    var receivedPeers = JsonSerializer.Deserialize<List<PeerAddress>>(message.Data);
+                    if (receivedPeers == null) return;
+
+                    var newPeers = new List<(string ip, int port)>();
+                    foreach (var address in receivedPeers)
+                    {
+                        //"127.0.0.1" у списку сусіда — це ЙОГО комп'ютер, а не наш: підставляємо його IP
+                        var peerIp = IPAddress.TryParse(address.Ip, out var parsedIp) && IPAddress.IsLoopback(parsedIp)
+                            ? remoteIp
+                            : address.Ip;
+
+                        if (AddPeer(peerIp, address.Port))
+                        {
+                            newPeers.Add((peerIp, address.Port));
+                        }
+                    }
+
+                    Console.WriteLine($"\n[P2P] Від {remoteIp}:{message.SenderPort} отримано {receivedPeers.Count} адрес, нових: {newPeers.Count}");
+
+                    //Знайомимося тільки з НОВИМИ: вони додадуть нас і пришлють свої списки.
+                    //Відомим не пишемо — тому ланцюжок запитів закінчується
+                    foreach (var newPeer in newPeers)
+                    {
+                        await SendAsync(newPeer, Request("GET_PEERS"));
+                    }
                     break;
                 default:
                     Console.WriteLine($"[P2P] Невідомий тип повідомлення: {message.Type}");
